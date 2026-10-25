@@ -9,6 +9,7 @@
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/idb-keyval@6/dist/umd.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://accounts.google.com/gsi/client" async defer></script>
 
 <style>
 :root{
@@ -25,7 +26,13 @@ header .sub{font-size:12px;color:#C9D6E8;}
 #connectBtn:hover,#rescanBtn:hover{background:#238579;}
 #rescanBtn{background:#3C5D8A;}
 #rescanBtn:hover{background:#32507a;}
-#status{font-size:12px;color:#C9D6E8;margin-left:auto;text-align:right;}
+#status,#gdriveStatus{font-size:12px;color:#C9D6E8;text-align:right;}
+#status{margin-left:auto;}
+#gdriveStatus{width:100%;}
+#gdriveBtn{background:#fff;color:var(--navy);border:none;padding:8px 14px;border-radius:6px;font-size:13px;cursor:pointer;font-weight:600;}
+#gdriveBtn:hover{background:#EEF2F7;}
+#gdriveBtn.connected{background:#2E7D32;color:#fff;}
+#gdriveBtn.connected:hover{background:#266626;}
 nav{background:#fff;border-bottom:1px solid var(--border);display:flex;padding:0 22px;}
 nav button{background:none;border:none;padding:14px 18px;font-size:14px;cursor:pointer;color:var(--sub);border-bottom:3px solid transparent;}
 nav button.active{color:var(--navy);border-bottom-color:var(--teal);font-weight:600;}
@@ -91,8 +98,8 @@ footer{text-align:center;font-size:11px;color:var(--sub);padding:20px;}
   header{padding:12px 14px;gap:10px;}
   header h1{font-size:16px;}
   header .sub{font-size:11px;}
-  #connectBtn,#rescanBtn,#reloadAllBtn{padding:9px 12px;font-size:12.5px;flex:1 1 auto;min-width:0;}
-  #status{margin-left:0;width:100%;text-align:left;font-size:11px;}
+  #connectBtn,#rescanBtn,#reloadAllBtn,#gdriveBtn{padding:9px 12px;font-size:12.5px;flex:1 1 auto;min-width:0;}
+  #status,#gdriveStatus{margin-left:0;width:100%;text-align:left;font-size:11px;}
   nav{overflow-x:auto;-webkit-overflow-scrolling:touch;padding:0 10px;}
   nav button{padding:11px 14px;font-size:13px;white-space:nowrap;}
   .filterbar{padding:10px 14px;gap:10px;}
@@ -122,12 +129,14 @@ footer{text-align:center;font-size:11px;color:var(--sub);padding:20px;}
 <header>
   <div>
     <h1>GST Tracker</h1>
-    <div class="sub">Sales &amp; Purchases/ITC dashboard — reads GSTR-1 / GSTR-3B PDFs straight from your OneDrive folder</div>
+    <div class="sub">Sales &amp; Purchases/ITC dashboard — reads GSTR-1 / GSTR-3B PDFs from your OneDrive folder (desktop) and syncs the extracted data via Google Drive (any device)</div>
   </div>
   <button id="connectBtn">Connect GST folder</button>
   <button id="rescanBtn" style="display:none;" title="Parses only new or changed PDFs">Check for new files</button>
   <button id="reloadAllBtn" style="display:none;" title="Re-parses every PDF from scratch">Reload all files</button>
+  <button id="gdriveBtn" title="Sync the extracted data across devices via Google Drive">Sign in with Google</button>
   <div id="status">Not connected</div>
+  <div id="gdriveStatus">Google Drive: not signed in</div>
 </header>
 
 <nav>
@@ -246,6 +255,133 @@ let charts = {};      // keyed by canvas id, so we can destroy/redraw on filter 
 let parseCache = new Map(); // key: path|size|lastModified -> parsed row (skips unchanged files on rescan)
 let lastSalesCalc = null;   // last-rendered Sales page numbers, reused by Excel/PDF export
 let lastItcCalc = null;     // last-rendered ITC page numbers, reused by Excel/PDF export
+
+// ---------------------------------------------------------------------------
+// Google Drive sync — the only cross-device layer. The PDFs themselves never
+// move: this only reads/writes a small JSON snapshot of the EXTRACTED figures
+// (gst_tracker_snapshot.json) using the drive.file scope, which restricts the
+// app to files it created itself — it cannot see the rest of your Drive.
+// ---------------------------------------------------------------------------
+const GOOGLE_CLIENT_ID = "486724968333-n30h6nq2n137jbn59vr88mel6k8gobd7.apps.googleusercontent.com";
+const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.file";
+const SNAPSHOT_FILENAME = "gst_tracker_snapshot.json";
+
+let gTokenClient = null;
+let gAccessToken = null;
+let gDriveFileId = null;     // cached once found/created, so later syncs skip the search step
+let gSyncing = false;
+
+function setGDriveStatus(msg){ document.getElementById("gdriveStatus").textContent = "Google Drive: " + msg; }
+
+function initGoogleTokenClient(){
+  if (gTokenClient || typeof google === "undefined" || !google.accounts) return;
+  gTokenClient = google.accounts.oauth2.initTokenClient({
+    client_id: GOOGLE_CLIENT_ID,
+    scope: DRIVE_SCOPE,
+    callback: async (resp) => {
+      if (resp.error){ setGDriveStatus("sign-in failed — try again"); return; }
+      gAccessToken = resp.access_token;
+      const btn = document.getElementById("gdriveBtn");
+      btn.textContent = "Google Drive connected";
+      btn.classList.add("connected");
+      setGDriveStatus("signed in — loading snapshot…");
+      await driveLoadSnapshot();
+    }
+  });
+}
+
+async function connectGoogleDrive(){
+  if (typeof google === "undefined" || !google.accounts){
+    alert("Google sign-in is still loading — please wait a moment and try again.");
+    return;
+  }
+  initGoogleTokenClient();
+  gTokenClient.requestAccessToken({prompt: gAccessToken ? "" : "consent"});
+}
+
+// Finds (or remembers) the snapshot file's Drive id. Returns null if it doesn't exist yet.
+async function driveFindFile(){
+  if (gDriveFileId) return gDriveFileId;
+  const q = encodeURIComponent(`name='${SNAPSHOT_FILENAME}' and trashed=false`);
+  const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,modifiedTime)&spaces=drive`,
+    {headers:{Authorization:`Bearer ${gAccessToken}`}});
+  if (!res.ok) throw new Error("Drive search failed: "+res.status);
+  const json = await res.json();
+  if (json.files && json.files.length){
+    gDriveFileId = json.files[0].id;
+    return gDriveFileId;
+  }
+  return null;
+}
+
+async function driveLoadSnapshot(){
+  try{
+    const fileId = await driveFindFile();
+    if (!fileId){
+      setGDriveStatus("signed in — no snapshot saved yet. Connect your GST folder on a desktop first.");
+      return;
+    }
+    const res = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`,
+      {headers:{Authorization:`Bearer ${gAccessToken}`}});
+    if (!res.ok) throw new Error("Drive download failed: "+res.status);
+    const snap = await res.json();
+    dataGSTR1 = snap.dataGSTR1 || [];
+    dataGSTR3B = snap.dataGSTR3B || [];
+    loadLog = snap.loadLog || [];
+    populateFilters();
+    renderAll();
+    await persistState(); // also cache locally so the same browser shows it instantly next time
+    const when = snap.savedAt ? new Date(snap.savedAt).toLocaleString() : "an earlier sync";
+    setGDriveStatus(`signed in — snapshot from ${when}`);
+  } catch(err){
+    if (String(err.message).includes("401")){
+      gAccessToken = null;
+      setGDriveStatus("session expired — click Sign in with Google again");
+    } else {
+      setGDriveStatus("could not load snapshot ("+err.message+")");
+    }
+  }
+}
+
+// Writes the current in-memory dataset to Drive. Called automatically after
+// every successful local-folder scan when signed in. Silent on failure
+// (sync is a bonus, never allowed to interrupt the main scan flow).
+async function driveSaveSnapshot(){
+  if (!gAccessToken || gSyncing) return;
+  gSyncing = true;
+  setGDriveStatus("syncing…");
+  try{
+    const payload = JSON.stringify({dataGSTR1, dataGSTR3B, loadLog, savedAt: Date.now()});
+    const fileId = await driveFindFile();
+    const boundary = "gsttrackerboundary";
+    const metadata = fileId ? {mimeType:"application/json"} : {name: SNAPSHOT_FILENAME, mimeType:"application/json"};
+    const body =
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
+      `--${boundary}\r\nContent-Type: application/json\r\n\r\n${payload}\r\n` +
+      `--${boundary}--`;
+    const url = fileId
+      ? `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=multipart`
+      : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart`;
+    const res = await fetch(url, {
+      method: fileId ? "PATCH" : "POST",
+      headers: {Authorization:`Bearer ${gAccessToken}`, "Content-Type": `multipart/related; boundary=${boundary}`},
+      body
+    });
+    if (!res.ok) throw new Error("Drive save failed: "+res.status);
+    const json = await res.json();
+    gDriveFileId = json.id || gDriveFileId;
+    setGDriveStatus(`synced — ${new Date().toLocaleTimeString()}`);
+  } catch(err){
+    if (String(err.message).includes("401")){
+      gAccessToken = null;
+      setGDriveStatus("session expired — click Sign in with Google again");
+    } else {
+      setGDriveStatus("sync failed ("+err.message+")");
+    }
+  } finally {
+    gSyncing = false;
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Persistence (IndexedDB via idb-keyval) — keeps the last loaded dashboard
@@ -595,6 +731,7 @@ async function scanFolder(opts={}){
   renderAll();
   await persistState();
   setStatus(`Connected — ${found.length} PDF(s) found · ${newCount} parsed, ${reusedCount} from cache · ${dataGSTR1.length+dataGSTR3B.length} loaded · ${new Date().toLocaleTimeString()}`);
+  if (gAccessToken) driveSaveSnapshot(); // push the refreshed data to Drive so other devices pick it up
 }
 
 // ---------------------------------------------------------------------------
@@ -1029,6 +1166,7 @@ async function tryReconnect(){
 }
 
 document.getElementById("connectBtn").addEventListener("click", connectFolder);
+document.getElementById("gdriveBtn").addEventListener("click", connectGoogleDrive);
 document.getElementById("rescanBtn").addEventListener("click", ()=>scanFolder({mode:"incremental"}));
 document.getElementById("reloadAllBtn").addEventListener("click", ()=>{
   if (confirm("Re-parse every PDF from scratch? This can take a while for a large folder.")){
