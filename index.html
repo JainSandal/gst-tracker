@@ -78,6 +78,37 @@ footer{text-align:center;font-size:11px;color:var(--sub);padding:20px;}
 #reloadAllBtn{background:#8A4B3B;}
 #reloadAllBtn:hover{background:#753f32;}
 
+/* ---- Tally Comparison tab (additive) ---- */
+body.on-tally .filterbar{display:none;}
+.tbar{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center;}
+.tbtn{background:var(--teal);color:#fff;border:none;padding:8px 14px;border-radius:6px;font-size:13px;cursor:pointer;}
+.tbtn:hover{background:#238579;}
+.tbtn.alt{background:#3C5D8A;}
+.tbtn.alt:hover{background:#32507a;}
+.tbtn:disabled{opacity:.5;cursor:not-allowed;}
+.tfilters{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin-bottom:14px;}
+.tfilters label{font-size:12px;color:var(--sub);margin-right:6px;}
+.tfilters select{padding:6px 10px;border-radius:6px;border:1px solid var(--border);font-size:13px;min-width:120px;}
+.tstatus{font-size:12.5px;color:var(--sub);margin-bottom:6px;}
+.tstatus.err{color:var(--red);font-weight:600;}
+.tstatus.ok{color:var(--green);}
+.tprog{height:6px;background:#E2E6EC;border-radius:4px;overflow:hidden;margin:4px 0 10px;display:none;}
+.tprog > div{height:100%;width:0;background:var(--teal);transition:width .2s;}
+.tnote{font-size:12px;color:var(--sub);margin:2px 0 14px;line-height:1.5;}
+.tset{background:#fff;border:1px solid var(--border);border-radius:10px;padding:12px 16px;margin-bottom:14px;}
+.tset summary{cursor:pointer;font-weight:600;color:var(--navy);font-size:13px;}
+.tset .tgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:10px 16px;margin-top:10px;}
+.tset label{display:flex;flex-direction:column;font-size:12px;color:var(--sub);gap:4px;}
+.tset input,.tset select{padding:6px 8px;border:1px solid var(--border);border-radius:6px;font-size:13px;}
+.tset .tbtn{margin-top:10px;}
+#tallyDiag{background:#0F1720;color:#D6E2F0;font-size:12px;padding:12px;border-radius:8px;white-space:pre-wrap;word-break:break-word;max-height:360px;overflow:auto;display:none;margin-bottom:14px;}
+.badge.grey{background:#EEE;color:var(--grey);}
+@media (max-width:760px){
+  .tbar .tbtn,.tbar .btn-sm{flex:1 1 140px;text-align:center;}
+  .tfilters > div{width:100%;display:flex;flex-direction:column;gap:4px;}
+  .tfilters select{width:100%;}
+}
+
 /* ---- PDF export (print) ---- */
 .print-only{display:none;}
 .printHead h1{font-size:18px;color:var(--navy);margin:0 0 4px;}
@@ -142,7 +173,8 @@ footer{text-align:center;font-size:11px;color:var(--sub);padding:20px;}
 <nav>
   <button class="tab active" data-page="sales">Sales</button>
   <button class="tab" data-page="itc">Purchases &amp; ITC</button>
-  <button class="tab" data-page="check">Data Check</button>
+  <button class="tab" data-page="tally">Tally Comparison</button>
+    <button class="tab" data-page="check">Data Check</button>
 </nav>
 
 <div class="filterbar">
@@ -210,7 +242,90 @@ footer{text-align:center;font-size:11px;color:var(--sub);padding:20px;}
     </div>
   </section>
 
-  <!-- ============ DATA CHECK PAGE ============ -->
+    <!-- ============ TALLY COMPARISON PAGE ============ -->
+  <section class="page" id="page-tally">
+    <div class="tbar">
+      <button class="tbtn" id="tallyRefreshBtn" onclick="refreshTally('auto')">Refresh from Tally</button>
+      <button class="tbtn alt" id="tallyAllBtn" onclick="refreshTally('all')">Re-pull all years</button>
+      <button class="tbtn alt" id="tallyCancelBtn" style="display:none;" onclick="cancelTally()">Stop</button>
+      <button class="tbtn alt" id="tallyTestBtn" onclick="testTally()">Test connection</button>
+      <button class="btn-sm" onclick="exportTallyExcel()">⬇ Download Excel</button>
+      <button class="btn-sm" onclick="downloadTallyPDF()">⬇ Download PDF</button>
+    </div>
+    <div class="tstatus" id="tallyStatus">Not synced yet.</div>
+    <div class="tprog" id="tallyProg"><div></div></div>
+    <pre id="tallyDiag"></pre>
+
+    <details class="tset" id="tallySettings">
+      <summary>Tally settings</summary>
+      <div class="tgrid">
+        <label>Helper address (runs on the Tally PC)<input id="tcBridge" placeholder="http://localhost:9099"></label>
+        <label>LK company name in Tally (leave blank to auto-detect)<input id="tcLK" placeholder="Lakhmichand Kundanlal Jain"></label>
+        <label>ST company name in Tally (leave blank to auto-detect)<input id="tcST" placeholder="Sanjay Traders"></label>
+        <label>Sales voucher type (exact name)<input id="tcSales" placeholder="Sales"></label>
+        <label>Purchase vouchers (type name contains)<input id="tcPurchase" placeholder="Purchase"></label>
+        <label>Sales ledgers treated as nil-rated / exempt (pattern; vouchers with no tax are nil-rated automatically)<input id="tcNil" placeholder="nil|exempt|non.?gst"></label>
+        <label>Ledgers to ignore in sales/purchase value (pattern)<input id="tcExclude" placeholder="round|tcs"></label>
+        <label>Match tolerance (₹)<input id="tcTol" type="number" min="0" step="0.5" placeholder="1"></label>
+        <label>How to read vouchers
+          <select id="tcStrategy">
+            <option value="auto">Automatic (recommended)</option>
+            <option value="daybook">Day Book export</option>
+            <option value="collection">Voucher collection</option>
+          </select>
+        </label>
+      </div>
+      <button class="tbtn" onclick="saveTallyCfg()">Save settings</button>
+    </details>
+
+    <div id="tallyEmpty" class="empty">
+      <h2>No Tally data yet</h2>
+      <p>On the PC where Tally is open: start the Tally helper (Start_Tally_Bridge.bat), then click "Refresh from Tally". The first pull reads every year for both companies and saves it to your snapshot; after that, "Refresh from Tally" only re-reads the current and previous year.</p>
+      <p>On other devices, sign in with Google (top right) to load the saved Tally snapshot.</p>
+    </div>
+
+    <div id="tallyContent" style="display:none;">
+      <div class="tfilters">
+        <div><label>Entity</label><select id="tEntitySel"></select></div>
+        <div><label>Financial Year</label><select id="tFySel"></select></div>
+        <span class="pill" id="tallyMetaPill">—</span>
+      </div>
+      <div class="tnote" id="tallyNote"></div>
+
+      <div class="kpis">
+        <div class="card kpi"><div class="label">Tally Sales (FY to date)</div><div class="value" id="tk1">—</div></div>
+        <div class="card kpi"><div class="label">Tally − GSTR-1 sales</div><div class="value" id="tk2">—</div></div>
+        <div class="card kpi"><div class="label">Tally − GSTR-3B sales</div><div class="value" id="tk3">—</div></div>
+        <div class="card kpi"><div class="label">Tally Purchases (FY to date)</div><div class="value" id="tk4">—</div></div>
+        <div class="card kpi"><div class="label">Tally ITC booked (FY to date)</div><div class="value" id="tk5">—</div></div>
+        <div class="card kpi"><div class="label">Tally − GSTR-3B ITC claimed</div><div class="value" id="tk6">—</div></div>
+      </div>
+
+      <h3 style="color:var(--navy);margin:6px 0 10px;font-size:15px;">Sales — Tally vs GSTR-1 vs GSTR-3B</h3>
+      <div class="grid2">
+        <div class="chartcard"><h3>Monthly Sales</h3><canvas id="chartTallySales"></canvas></div>
+        <div class="chartcard"><h3>Cumulative FY Sales (Apr–Mar)</h3><canvas id="chartTallyCum"></canvas></div>
+      </div>
+      <div class="tablewrap"><div id="tblTallySales"></div></div>
+      <div class="tablewrap"><div id="tblTallyNil"></div></div>
+      <div class="grid2">
+        <div class="chartcard"><h3>Monthly Output Tax (IGST + CGST + SGST + Cess)</h3><canvas id="chartTallyTax"></canvas></div>
+        <div class="tablewrap" style="margin-bottom:0;"><div id="tblTallyTax"></div></div>
+      </div>
+      <div class="tablewrap"><div id="tblTallyTaxHeads"></div></div>
+
+      <h3 style="color:var(--navy);margin:6px 0 10px;font-size:15px;">Purchases &amp; ITC — Tally vs GSTR-3B</h3>
+      <div class="grid2">
+        <div class="chartcard"><h3>Monthly ITC — Tally vs GSTR-3B claimed</h3><canvas id="chartTallyItc"></canvas></div>
+        <div class="tablewrap" style="margin-bottom:0;"><div id="tblTallyItcHeads"></div></div>
+      </div>
+      <div class="tablewrap"><div id="tblTallyItc"></div></div>
+    </div>
+  </section>
+
+
+
+<!-- ============ DATA CHECK PAGE ============ -->
   <section class="page" id="page-check">
     <p style="color:var(--sub);font-size:13px;">Every PDF found under the connected folder, and whether it loaded correctly. Use this if a number on the Sales or ITC page looks wrong.</p>
     <div class="toolbar">
@@ -1190,6 +1305,733 @@ document.querySelectorAll("nav .tab").forEach(btn=>{
     document.getElementById("page-"+btn.dataset.page).classList.add("active");
   });
 });
+
+/* ===== TALLY COMPARISON MODULE (additive) ===== */
+
+/* ============================================================================
+   TALLY COMPARISON — additive module.
+   Nothing above this line was changed. This block only adds the Tally tab:
+   it reads Tally through the local helper (TallyBridge.ps1), keeps its own
+   copy of the data (browser cache + its own Google Drive file), and compares
+   it against the GSTR-1 / GSTR-3B figures already loaded by the other tabs.
+   ========================================================================== */
+
+const TALLY_CFG_KEY = "gstTallyCfg_v1";
+const TALLY_IDB_KEY = "gstTallyData_v1";
+const TALLY_DRIVE_FILE = "gst_tracker_tally_snapshot.json";
+const TALLY_DEFAULT_CFG = {
+  bridgeUrl: "http://localhost:9099",
+  companies: {LK: "", ST: ""},      // exact Tally company names; blank = auto-detect by keyword
+  salesType: "Sales",               // voucher type counted as sales (exact name)
+  purchaseWord: "Purchase",         // voucher types whose name contains this are purchases
+  nilLedgers: "nil|exempt|non.?gst",  // sales ledgers whose value is nil-rated / exempt / non-GST
+  excludeLedgers: "round|tcs",      // ledgers ignored when adding up taxable value
+  tolerance: 1,                     // rupees; differences up to this count as matched
+  strategy: "auto"                  // auto | daybook | collection
+};
+const ENTITY_KEYWORDS = { LK: /lakhmichand/i, ST: /sanjay\s*traders/i };
+
+let tallyCfg = loadTallyCfg();
+let dataTally = [];                 // one row per Entity x FY x month
+let tallyMeta = {lastSync: null, lastFullSync: null, companies: {}};
+let tallyBusy = false, tallyCancelFlag = false;
+let tallyRuntime = {strategy: null};
+let lastTallyCalc = null;
+let tallyDriveFileId = null;
+
+// ---------------------------------------------------------------- settings
+function loadTallyCfg(){
+  const cfg = JSON.parse(JSON.stringify(TALLY_DEFAULT_CFG));
+  try{
+    const s = JSON.parse(localStorage.getItem(TALLY_CFG_KEY) || "null");
+    if (s){
+      for (const k of Object.keys(cfg)) if (s[k] !== undefined && k !== "companies") cfg[k] = s[k];
+      if (s.companies) cfg.companies = {...cfg.companies, ...s.companies};
+    }
+  } catch(e){}
+  return cfg;
+}
+function fillTallySettingsUi(){
+  const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+  set("tcBridge", tallyCfg.bridgeUrl); set("tcLK", tallyCfg.companies.LK || ""); set("tcST", tallyCfg.companies.ST || "");
+  set("tcSales", tallyCfg.salesType); set("tcPurchase", tallyCfg.purchaseWord);
+  set("tcExclude", tallyCfg.excludeLedgers); set("tcNil", tallyCfg.nilLedgers); set("tcTol", tallyCfg.tolerance); set("tcStrategy", tallyCfg.strategy);
+}
+function saveTallyCfg(){
+  const get = (id) => (document.getElementById(id).value || "").trim();
+  tallyCfg.bridgeUrl = get("tcBridge") || TALLY_DEFAULT_CFG.bridgeUrl;
+  tallyCfg.companies = {LK: get("tcLK"), ST: get("tcST")};
+  tallyCfg.salesType = get("tcSales") || "Sales";
+  tallyCfg.purchaseWord = get("tcPurchase") || "Purchase";
+  tallyCfg.excludeLedgers = get("tcExclude");
+  tallyCfg.nilLedgers = get("tcNil");
+  const tol = parseFloat(get("tcTol")); tallyCfg.tolerance = isNaN(tol) ? 1 : tol;
+  tallyCfg.strategy = get("tcStrategy") || "auto";
+  try{ localStorage.setItem(TALLY_CFG_KEY, JSON.stringify(tallyCfg)); } catch(e){}
+  setTallyStatus("Settings saved. Re-pull to apply new voucher rules to existing data.", "ok");
+  renderTally();
+}
+
+// ------------------------------------------------------------------ helpers
+const pad2 = (n) => String(n).padStart(2, "0");
+const ymd = (y, m, d) => `${y}${pad2(m)}${pad2(d)}`;
+const lastDayOf = (y, m) => new Date(y, m, 0).getDate();
+const fyStartYearOf = (y, m) => (m >= 4 ? y : y - 1);
+const fyLabel = (sy) => "FY " + sy + "-" + pad2((sy + 1) % 100);
+const xmlEsc = (s) => String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+const tEsc = xmlEsc;
+
+function setTallyStatus(msg, kind){
+  const el = document.getElementById("tallyStatus"); if (!el) return;
+  el.textContent = msg; el.className = "tstatus" + (kind ? " " + kind : "");
+}
+function setTallyProgress(done, total){
+  const box = document.getElementById("tallyProg"); if (!box) return;
+  box.style.display = total ? "block" : "none";
+  box.firstElementChild.style.width = total ? Math.round(100 * done / total) + "%" : "0";
+}
+function showDiag(text){
+  const el = document.getElementById("tallyDiag"); if (!el) return;
+  el.style.display = "block"; el.textContent = text; el.scrollTop = el.scrollHeight;
+}
+function setTallyBusy(b){
+  tallyBusy = b;
+  for (const id of ["tallyRefreshBtn","tallyAllBtn","tallyTestBtn"]){ const el = document.getElementById(id); if (el) el.disabled = b; }
+  const c = document.getElementById("tallyCancelBtn"); if (c) c.style.display = b ? "inline-block" : "none";
+}
+function cancelTally(){ tallyCancelFlag = true; setTallyStatus("Stopping after the current month…"); }
+
+function tallyErrText(e){
+  const msg = (e && e.message) ? e.message : String(e);
+  if (msg === "BRIDGE_DOWN"){
+    return "Can't reach the Tally helper at " + bridgeBase() + ". Start it on the PC where Tally is open (Start_Tally_Bridge.bat) and keep its window open. " +
+           "If Chrome asks to allow access to devices on your local network, choose Allow. On phones and other PCs this tab only shows the saved snapshot.";
+  }
+  return msg;
+}
+
+// --------------------------------------------------------------- helper I/O
+function bridgeBase(){ return String(tallyCfg.bridgeUrl || "").trim().replace(/\/+$/, ""); }
+async function bridgePing(){
+  let res;
+  try{ res = await fetch(bridgeBase() + "/ping", {cache: "no-store"}); }
+  catch(e){ throw new Error("BRIDGE_DOWN"); }
+  if (!res.ok) throw new Error("The helper answered with status " + res.status);
+  return await res.json();
+}
+async function tallyPost(xml){
+  let res;
+  try{
+    res = await fetch(bridgeBase() + "/tally", {method: "POST", headers: {"Content-Type": "text/plain", "X-GST-Bridge": "1"}, body: xml});
+  } catch(e){ throw new Error("BRIDGE_DOWN"); }
+  const text = await res.text();
+  if (!res.ok) throw new Error(text || ("Helper error " + res.status));
+  return text;
+}
+
+// ------------------------------------------------------------ XML requests
+function companiesXml(){
+  return `<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>GSTTrackerCompanies</ID></HEADER>` +
+    `<BODY><DESC><STATICVARIABLES><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES>` +
+    `<TDL><TDLMESSAGE><COLLECTION NAME="GSTTrackerCompanies" ISMODIFY="No"><TYPE>Company</TYPE>` +
+    `<NATIVEMETHOD>Name</NATIVEMETHOD><NATIVEMETHOD>StartingFrom</NATIVEMETHOD><NATIVEMETHOD>BooksFrom</NATIVEMETHOD>` +
+    `</COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>`;
+}
+function dayBookXml(company, y, m){
+  return `<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Data</TYPE><ID>Day Book</ID></HEADER>` +
+    `<BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>${xmlEsc(company)}</SVCURRENTCOMPANY>` +
+    `<SVFROMDATE>${ymd(y,m,1)}</SVFROMDATE><SVTODATE>${ymd(y,m,lastDayOf(y,m))}</SVTODATE>` +
+    `<SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT><EXPLODEFLAG>Yes</EXPLODEFLAG></STATICVARIABLES></DESC></BODY></ENVELOPE>`;
+}
+function collectionVouchersXml(company, y, m){
+  const fetchList = [
+    "Date","VoucherTypeName","VoucherNumber","PartyLedgerName","IsCancelled","IsOptional","GUID",
+    "AllLedgerEntries.LedgerName","AllLedgerEntries.Amount","AllLedgerEntries.IsPartyLedger",
+    "LedgerEntries.LedgerName","LedgerEntries.Amount","LedgerEntries.IsPartyLedger",
+    "AllInventoryEntries.AccountingAllocations.LedgerName","AllInventoryEntries.AccountingAllocations.Amount",
+    "InventoryEntries.AccountingAllocations.LedgerName","InventoryEntries.AccountingAllocations.Amount"
+  ].join(",");
+  return `<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>GSTTrackerVouchers</ID></HEADER>` +
+    `<BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>${xmlEsc(company)}</SVCURRENTCOMPANY>` +
+    `<SVFROMDATE TYPE="Date">${ymd(y,m,1)}</SVFROMDATE><SVTODATE TYPE="Date">${ymd(y,m,lastDayOf(y,m))}</SVTODATE>` +
+    `<SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES>` +
+    `<TDL><TDLMESSAGE><COLLECTION NAME="GSTTrackerVouchers" ISMODIFY="No"><TYPE>Voucher</TYPE><FETCH>${fetchList}</FETCH></COLLECTION></TDLMESSAGE></TDL>` +
+    `</DESC></BODY></ENVELOPE>`;
+}
+
+// ------------------------------------------------------------- XML parsing
+function parseTallyXml(text){
+  const clean = String(text)
+    .replace(/&#(?:[0-8]|1[1-2]|1[4-9]|2[0-9]|3[01]);/g, "")
+    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "");
+  const doc = new DOMParser().parseFromString(clean, "application/xml");
+  if (doc.getElementsByTagName("parsererror").length){
+    const e = new Error("Tally's answer could not be read as XML."); e.raw = clean.slice(0, 1500); throw e;
+  }
+  const le = doc.getElementsByTagName("LINEERROR");
+  if (le.length) throw new Error("Tally says: " + (le[0].textContent || "").trim());
+  const rs = doc.getElementsByTagName("RESPONSE");
+  if (rs.length && /unknown request|cannot be processed/i.test(rs[0].textContent || "")){
+    throw new Error("Tally did not accept the request: " + (rs[0].textContent || "").trim());
+  }
+  doc._raw = clean;
+  return doc;
+}
+function kidText(el, tag){
+  for (const c of Array.from(el.children)) if (c.tagName === tag) return (c.textContent || "").trim();
+  return "";
+}
+function parseTallyDate(s){
+  s = (s || "").trim(); if (!s) return null;
+  let m = s.match(/^(\d{4})(\d{2})(\d{2})$/); if (m) return {y: +m[1], m: +m[2], d: +m[3]};
+  m = s.match(/^(\d{4})-(\d{2})-(\d{2})/); if (m) return {y: +m[1], m: +m[2], d: +m[3]};
+  m = s.match(/^(\d{1,2})[-\s]([A-Za-z]{3})[A-Za-z]*[-\s,]*(\d{2,4})$/);
+  if (m){
+    const mi = MONTH_KEYS.indexOf(m[2].toLowerCase()); let y = +m[3]; if (y < 100) y += 2000;
+    if (mi >= 0) return {y, m: mi + 1, d: +m[1]};
+  }
+  return null;
+}
+function parseCompanies(doc){
+  const seen = new Set(), out = [];
+  for (const c of Array.from(doc.getElementsByTagName("COMPANY"))){
+    const name = (kidText(c, "NAME") || c.getAttribute("NAME") || "").trim();
+    if (!name || seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    out.push({name, booksFrom: parseTallyDate(kidText(c, "BOOKSFROM")) || parseTallyDate(kidText(c, "STARTINGFROM"))});
+  }
+  return out;
+}
+
+function taxKind(name){
+  if (/igst|integrated/i.test(name)) return "i";
+  if (/cgst|central\s*(goods|gst|tax)/i.test(name)) return "c";
+  if (/sgst|utgst|state\s*(goods|gst|tax)/i.test(name)) return "s";
+  if (/\bcess\b/i.test(name)) return "ce";
+  return null;
+}
+
+// Adds up one month of vouchers.
+//   Sales    = voucher type equal to the sales name; value = credit side of non-party, non-tax ledgers;
+//              tax = net of CGST/SGST/IGST/Cess ledgers.
+//   Purchase = voucher type containing the purchase word; value = debit side of non-party, non-tax ledgers;
+//              ITC = debit side of the tax ledgers only (so reverse-charge output entries are not netted off).
+// Cancelled and optional vouchers are skipped.
+function summariseVouchers(doc, cfg){
+  const salesType = (cfg.salesType || "Sales").trim().toLowerCase();
+  const purWord = (cfg.purchaseWord || "Purchase").trim().toLowerCase();
+  let exclRe = null; try{ exclRe = cfg.excludeLedgers ? new RegExp(cfg.excludeLedgers, "i") : null; } catch(e){}
+  let nilRe = null; try{ nilRe = cfg.nilLedgers ? new RegExp(cfg.nilLedgers, "i") : null; } catch(e){}
+  const mk = () => ({v: 0, i: 0, c: 0, s: 0, ce: 0, n: 0, tv: 0, nv: 0});
+  const S = mk(), P = mk();
+  const typesSeen = {}; const seen = new Set();
+  let total = 0, cancelled = 0, optional = 0, withEntries = 0, sample = null;
+
+  for (const v of Array.from(doc.getElementsByTagName("VOUCHER"))){
+    const type = (v.getAttribute("VCHTYPE") || kidText(v, "VOUCHERTYPENAME") || "").trim();
+    const key = (v.getAttribute("REMOTEID") || kidText(v, "GUID") || kidText(v, "MASTERID") || "") +
+                "|" + type + "|" + kidText(v, "VOUCHERNUMBER") + "|" + kidText(v, "DATE");
+    if (seen.has(key)) continue; seen.add(key);
+    total++;
+    const lt = type.toLowerCase();
+    const kind = lt === salesType ? "S" : (purWord && lt.includes(purWord) ? "P" : null);
+    const ts = typesSeen[type] || (typesSeen[type] = {n: 0, kind});
+    ts.n++;
+
+    const entries = [];
+    for (const ln of Array.from(v.getElementsByTagName("LEDGERNAME"))){
+      const p = ln.parentNode; if (!p || p.nodeType !== 1) continue;
+      const at = kidText(p, "AMOUNT"); if (at === "") continue;
+      const amt = parseFloat(at.replace(/,/g, "")); if (isNaN(amt)) continue;
+      entries.push({name: (ln.textContent || "").trim(), amt, party: /^yes$/i.test(kidText(p, "ISPARTYLEDGER"))});
+    }
+    if (entries.length) withEntries++;
+    if (/^yes$/i.test(kidText(v, "ISCANCELLED"))){ cancelled++; continue; }
+    if (/^yes$/i.test(kidText(v, "ISOPTIONAL"))){ optional++; continue; }
+    if (!kind || !entries.length) continue;
+
+    const partyName = (kidText(v, "PARTYLEDGERNAME") || kidText(v, "PARTYNAME")).toLowerCase();
+    let isParty = entries.map(e => e.party || (partyName && e.name.toLowerCase() === partyName));
+    if (!isParty.some(Boolean)){
+      let mi = 0; entries.forEach((e, i) => { if (Math.abs(e.amt) > Math.abs(entries[mi].amt)) mi = i; });
+      isParty = entries.map((e, i) => i === mi);
+    }
+    let other = 0, nilPart = 0; const net = {i: 0, c: 0, s: 0, ce: 0}, deb = {i: 0, c: 0, s: 0, ce: 0};
+    entries.forEach((e, idx) => {
+      if (isParty[idx]) return;
+      const tk = taxKind(e.name);
+      if (tk){ net[tk] += e.amt; if (e.amt < 0) deb[tk] += -e.amt; return; }
+      if (exclRe && exclRe.test(e.name)) return;
+      other += e.amt;
+      if (nilRe && nilRe.test(e.name)) nilPart += e.amt;
+    });
+    const T = kind === "S" ? S : P;
+    if (kind === "S"){
+      // taxable vs nil-rated: a sales voucher carrying no tax at all is nil-rated/exempt; otherwise only ledgers named nil/exempt are
+      const taxNet = net.i + net.c + net.s + net.ce;
+      if (Math.abs(taxNet) < 0.005){ T.nv += other; } else { T.nv += nilPart; T.tv += other - nilPart; }
+      T.v += other; T.i += net.i; T.c += net.c; T.s += net.s; T.ce += net.ce; }
+    else { T.v += -other; T.i += deb.i; T.c += deb.c; T.s += deb.s; T.ce += deb.ce; }
+    T.n++;
+    if (!sample) sample = {type, kind, party: partyName, value: kind === "S" ? other : -other, entries: entries.slice(0, 8)};
+  }
+  const r2 = (o) => { for (const k of ["v","i","c","s","ce","tv","nv"]) o[k] = round2(o[k]); return o; };
+  return {S: r2(S), P: r2(P), typesSeen, total, cancelled, optional, withEntries, sample};
+}
+
+async function fetchMonthSummary(company, y, m){
+  const cfgStrat = tallyCfg.strategy || "auto";
+  const order = cfgStrat === "auto" ? (tallyRuntime.strategy ? [tallyRuntime.strategy] : ["daybook", "collection"]) : [cfgStrat];
+  let last = null;
+  for (let i = 0; i < order.length; i++){
+    const s = order[i];
+    const xml = s === "collection" ? collectionVouchersXml(company, y, m) : dayBookXml(company, y, m);
+    const doc = parseTallyXml(await tallyPost(xml));
+    const sum = summariseVouchers(doc, tallyCfg);
+    sum.strategy = s; sum.raw = doc._raw ? doc._raw.slice(0, 1500) : "";
+    last = sum;
+    if (sum.total > 0 && sum.withEntries > 0){ if (cfgStrat === "auto") tallyRuntime.strategy = s; return sum; }
+  }
+  return last;
+}
+
+// ------------------------------------------------------- companies & plan
+function resolveCompanies(companies){
+  const map = {}, problems = [];
+  for (const ent of Object.keys(ENTITY_KEYWORDS)){
+    const want = (tallyCfg.companies[ent] || "").trim().toLowerCase();
+    let hit;
+    if (want){
+      hit = companies.filter(c => c.name.toLowerCase() === want);
+      if (!hit.length) problems.push(`Company "${tallyCfg.companies[ent]}" (for ${ent}) is not open in Tally.`);
+    } else {
+      hit = companies.filter(c => ENTITY_KEYWORDS[ent].test(c.name));
+      if (!hit.length) problems.push(`No open Tally company looks like ${ent}. Set its exact name under Tally settings.`);
+    }
+    if (hit.length) map[ent] = hit;
+  }
+  return {map, problems};
+}
+const NOW = () => { const d = new Date(); return {y: d.getFullYear(), m: d.getMonth() + 1}; };
+function companyFYs(co){
+  const n = NOW(), cur = fyStartYearOf(n.y, n.m);
+  let start = co.booksFrom ? fyStartYearOf(co.booksFrom.y, co.booksFrom.m) : 2017;
+  start = Math.max(start, 2017);
+  const out = []; for (let y = start; y <= cur; y++) out.push(y); return out;
+}
+function monthsOfFY(sy, co){
+  const n = NOW(), nowIdx = n.y * 12 + n.m;
+  const floor = Math.max(2017 * 12 + 7, co.booksFrom ? co.booksFrom.y * 12 + co.booksFrom.m : 0); // GST began July 2017
+  const out = [];
+  for (let k = 0; k < 12; k++){
+    const m = ((3 + k) % 12) + 1, y = m >= 4 ? sy : sy + 1, idx = y * 12 + m;
+    if (idx <= nowIdx && idx >= floor) out.push({y, m});
+  }
+  return out;
+}
+
+// ------------------------------------------------------------- the refresh
+async function refreshTally(mode){
+  if (tallyBusy) return;
+  if (mode === "all" && !confirm("Re-read every year from Tally for both companies? This can take several minutes.")) return;
+  tallyCancelFlag = false; tallyRuntime = {strategy: null};
+  setTallyBusy(true); document.getElementById("tallyDiag").style.display = "none";
+  const results = new Map(); let runMode = mode, note = "";
+  try{
+    setTallyStatus("Checking the Tally helper…");
+    const ping = await bridgePing();
+    if (!ping.tally) throw new Error("The helper is running but cannot reach Tally on port " + (ping.tallyPort || 9000) +
+      ". Open Tally and switch on its server: F1 Help > Settings > Connectivity > Client/Server configuration > TallyPrime acts as: Both (port 9000).");
+    setTallyStatus("Reading the list of open companies…");
+    const companies = parseCompanies(parseTallyXml(await tallyPost(companiesXml())));
+    if (!companies.length) throw new Error("Tally reports no open companies. Open both companies in Tally (Alt+F3 > Select Company) and try again.");
+    const {map, problems} = resolveCompanies(companies);
+    if (!Object.keys(map).length) throw new Error(problems.join(" ") + " Companies open in Tally: " + companies.map(c => c.name).join("; "));
+    if (problems.length) note = problems.join(" ");
+
+    const n = NOW(), curFy = fyStartYearOf(n.y, n.m);
+    const tasks = []; let totalMonths = 0;
+    for (const ent of Object.keys(map)){
+      const eff = mode === "auto" ? (dataTally.some(r => r.Entity === ent) ? "quick" : "all") : mode;
+      if (eff === "all" && mode === "auto") runMode = "all";
+      for (const co of map[ent]){
+        let fys = companyFYs(co);
+        if (eff === "quick") fys = fys.filter(y => y >= curFy - 1);
+        for (const sy of fys){
+          const months = monthsOfFY(sy, co);
+          if (months.length){ tasks.push({ent, co, sy, months}); totalMonths += months.length; }
+        }
+      }
+    }
+    let done = 0;
+    outer:
+    for (const t of tasks){
+      for (const {y, m} of t.months){
+        if (tallyCancelFlag){ note = "Stopped early — kept what was read so far. " + note; break outer; }
+        setTallyStatus(`${t.ent} · ${fyLabel(t.sy)} · ${MONTHS.find(x => x.monthNo === m).short} ${y}  (${done + 1} of ${totalMonths})`);
+        setTallyProgress(done, totalMonths);
+        const sum = await fetchMonthSummary(t.co.name, y, m);
+        done++;
+        const fy = fyLabel(fyStartYearOf(y, m));
+        const row = {
+          Entity: t.ent, FY: fy, MonthNo: m, FYMonthNo: fyMonthNoOf(m), Company: t.co.name,
+          S_Value: sum.S.v, S_Taxable: sum.S.tv, S_Nil: sum.S.nv, S_IGST: sum.S.i, S_CGST: sum.S.c, S_SGST: sum.S.s, S_Cess: sum.S.ce,
+          S_Tax: round2(sum.S.i + sum.S.c + sum.S.s + sum.S.ce), S_Count: sum.S.n,
+          P_Value: sum.P.v, P_IGST: sum.P.i, P_CGST: sum.P.c, P_SGST: sum.P.s, P_Cess: sum.P.ce,
+          P_Tax: round2(sum.P.i + sum.P.c + sum.P.s + sum.P.ce), P_Count: sum.P.n
+        };
+        const k = `${row.Entity}|${row.FY}|${row.MonthNo}`, prev = results.get(k);
+        if (!prev || (row.S_Count + row.P_Count) > (prev.S_Count + prev.P_Count)) results.set(k, row);
+      }
+    }
+    setTallyProgress(0, 0);
+    mergeTallyRows(results, runMode, map);
+    await persistTally(); refreshTallyFilters(); renderTally();
+    const saved = await tallyDriveSave();
+    const msg = `Read ${results.size} month(s) from Tally at ${new Date().toLocaleTimeString()}. ` +
+      (saved === true ? "Saved to your Google Drive snapshot." :
+       saved === false ? "Saved in this browser only — sign in with Google (top right), then refresh again to save it to the Drive snapshot." :
+       "Saved in this browser; the Drive snapshot could not be updated (" + saved + ").");
+    setTallyStatus((note ? note + " " : "") + msg, note ? "" : "ok");
+  } catch(e){
+    setTallyProgress(0, 0);
+    if (results.size){ mergeTallyRows(results, "quick", {}); await persistTally(); refreshTallyFilters(); renderTally(); }
+    setTallyStatus(tallyErrText(e) + (results.size ? ` (Kept ${results.size} month(s) read before the problem.)` : ""), "err");
+    if (e && e.raw) showDiag("What Tally sent back (first part):\n\n" + e.raw);
+  } finally {
+    setTallyBusy(false);
+  }
+}
+function mergeTallyRows(results, runMode, map){
+  const keys = new Set(results.keys());
+  dataTally = dataTally.filter(r => !keys.has(`${r.Entity}|${r.FY}|${r.MonthNo}`)).concat([...results.values()]);
+  dataTally.sort((a, b) => a.Entity.localeCompare(b.Entity) || a.FY.localeCompare(b.FY) || a.FYMonthNo - b.FYMonthNo);
+  tallyMeta.lastSync = Date.now();
+  if (runMode === "all" && !tallyCancelFlag) tallyMeta.lastFullSync = Date.now();
+  for (const ent of Object.keys(map)) tallyMeta.companies[ent] = map[ent].map(c => c.name);
+}
+
+// ------------------------------------------------------- connection test
+async function testTally(){
+  if (tallyBusy) return;
+  setTallyBusy(true); tallyRuntime = {strategy: null};
+  const out = []; const log = (s) => { out.push(s); showDiag(out.join("\n")); };
+  showDiag("Testing…");
+  try{
+    log("1. Helper at " + bridgeBase());
+    const ping = await bridgePing();
+    log("   reachable. Tally server: " + (ping.tally ? "reachable" : "NOT reachable on port " + (ping.tallyPort || 9000)));
+    if (!ping.tally){ log("\nOpen Tally and switch on its server (F1 Help > Settings > Connectivity > Client/Server configuration > TallyPrime acts as: Both, port 9000)."); return; }
+    const companies = parseCompanies(parseTallyXml(await tallyPost(companiesXml())));
+    log("\n2. Companies open in Tally (" + companies.length + "):");
+    companies.forEach(c => log("   • " + c.name + (c.booksFrom ? "   (books from " + c.booksFrom.d + "/" + c.booksFrom.m + "/" + c.booksFrom.y + ")" : "")));
+    const {map, problems} = resolveCompanies(companies);
+    log("\n3. Matching to your entities:");
+    for (const ent of Object.keys(ENTITY_KEYWORDS)) log("   " + ent + " → " + (map[ent] ? map[ent].map(c => c.name).join("; ") : "no match"));
+    problems.forEach(p => log("   ! " + p));
+    const ent0 = Object.keys(map)[0];
+    if (!ent0){ log("\nNothing to test — fix the company names first."); return; }
+    const co = map[ent0][0];
+    log("\n4. Reading recent vouchers of " + co.name + " …");
+    const n = NOW(); let y = n.y, m = n.m, sum = null;
+    for (let tries = 0; tries < 7; tries++){
+      sum = await fetchMonthSummary(co.name, y, m);
+      if (sum && sum.total > 0) break;
+      m--; if (m === 0){ m = 12; y--; }
+    }
+    if (!sum || sum.total === 0){
+      log("   No vouchers found in the last 7 months (or Tally's answer had no VOUCHER records).");
+      if (sum && sum.raw) log("\n   First part of Tally's answer:\n" + sum.raw);
+      return;
+    }
+    log(`   Month read: ${MONTHS.find(x => x.monthNo === m).name} ${y}  ·  method: ${sum.strategy === "collection" ? "voucher collection" : "Day Book export"}`);
+    log(`   Vouchers: ${sum.total}  (cancelled ${sum.cancelled}, optional ${sum.optional}, with ledger lines ${sum.withEntries})`);
+    log("   Voucher types seen:");
+    Object.entries(sum.typesSeen).sort((a, b) => b[1].n - a[1].n).forEach(([t, o]) =>
+      log(`     ${t || "(blank)"}: ${o.n}  → ${o.kind === "S" ? "counted as SALES" : o.kind === "P" ? "counted as PURCHASE" : "not counted"}`));
+    log(`   Sales counted: ${sum.S.n} vouchers, value ${inr(sum.S.v)}, tax ${inr(sum.S.i + sum.S.c + sum.S.s + sum.S.ce)} (IGST ${inr(sum.S.i)}, CGST ${inr(sum.S.c)}, SGST ${inr(sum.S.s)})`);
+    log(`   Purchases counted: ${sum.P.n} vouchers, value ${inr(sum.P.v)}, ITC ${inr(sum.P.i + sum.P.c + sum.P.s + sum.P.ce)} (IGST ${inr(sum.P.i)}, CGST ${inr(sum.P.c)}, SGST ${inr(sum.P.s)})`);
+    if (sum.withEntries === 0) log("\n   ! Vouchers were found but none had ledger lines, so nothing could be added up. Send me the text below.\n" + sum.raw);
+    if (sum.sample){
+      log("\n5. One counted voucher, as read (check it against Tally):");
+      log(`   ${sum.sample.type} · party "${sum.sample.party}" · value ${inr(sum.sample.value)}`);
+      sum.sample.entries.forEach(e => log(`     ${e.party ? "[party] " : "        "}${e.name}: ${e.amt}`));
+    }
+    log("\n✓ Connection works.");
+  } catch(e){
+    log("\n✗ " + tallyErrText(e));
+    if (e && e.raw) log("\nWhat Tally sent back (first part):\n" + e.raw);
+  } finally { setTallyBusy(false); }
+}
+
+// -------------------------------------------- local cache & Drive snapshot
+async function persistTally(){
+  try{ await idbKeyval.set(TALLY_IDB_KEY, {dataTally, tallyMeta, savedAt: Date.now()}); } catch(e){}
+}
+async function loadTallyLocal(){
+  try{
+    const s = await idbKeyval.get(TALLY_IDB_KEY);
+    if (s){ dataTally = s.dataTally || []; tallyMeta = s.tallyMeta || tallyMeta; }
+  } catch(e){}
+  fillTallySettingsUi(); refreshTallyFilters(); renderTally();
+  if (dataTally.length) setTallyStatus("Showing the Tally data saved in this browser.");
+}
+async function tallyDriveFind(){
+  if (tallyDriveFileId) return tallyDriveFileId;
+  const q = encodeURIComponent(`name='${TALLY_DRIVE_FILE}' and trashed=false`);
+  const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)&spaces=drive`,
+    {headers: {Authorization: `Bearer ${gAccessToken}`}});
+  if (!res.ok) throw new Error("Drive search failed: " + res.status);
+  const j = await res.json();
+  if (j.files && j.files.length){ tallyDriveFileId = j.files[0].id; return tallyDriveFileId; }
+  return null;
+}
+// Returns true when saved, false when not signed in to Google, or an error text.
+async function tallyDriveSave(){
+  if (!gAccessToken) return false;
+  try{
+    const payload = JSON.stringify({dataTally, tallyMeta, savedAt: Date.now()});
+    const fileId = await tallyDriveFind();
+    const b = "gsttallyboundary";
+    const metadata = fileId ? {mimeType: "application/json"} : {name: TALLY_DRIVE_FILE, mimeType: "application/json"};
+    const body = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
+                 `--${b}\r\nContent-Type: application/json\r\n\r\n${payload}\r\n--${b}--`;
+    const url = fileId ? `https://www.googleapis.com/upload/drive/v3/files/${fileId}?uploadType=multipart`
+                       : `https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart`;
+    const res = await fetch(url, {method: fileId ? "PATCH" : "POST",
+      headers: {Authorization: `Bearer ${gAccessToken}`, "Content-Type": `multipart/related; boundary=${b}`}, body});
+    if (!res.ok) throw new Error("Drive save failed: " + res.status);
+    const j = await res.json(); tallyDriveFileId = j.id || tallyDriveFileId;
+    return true;
+  } catch(e){
+    if (String(e.message).includes("401")) return "Google session expired — click Sign in with Google again";
+    return e.message || String(e);
+  }
+}
+async function tallyDriveLoad(){
+  if (!gAccessToken) return;
+  try{
+    const fileId = await tallyDriveFind(); if (!fileId) return;
+    const res = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}?alt=media`, {headers: {Authorization: `Bearer ${gAccessToken}`}});
+    if (!res.ok) return;
+    const snap = await res.json();
+    const remoteSync = (snap.tallyMeta && snap.tallyMeta.lastSync) || 0;
+    if (!dataTally.length || remoteSync >= (tallyMeta.lastSync || 0)){
+      dataTally = snap.dataTally || []; tallyMeta = snap.tallyMeta || tallyMeta;
+      await persistTally(); refreshTallyFilters(); renderTally();
+      setTallyStatus("Loaded the Tally snapshot from Google Drive (" + new Date(snap.savedAt || remoteSync).toLocaleString() + ").", "ok");
+    }
+  } catch(e){}
+}
+
+// ------------------------------------------------------------- the tab view
+function refreshTallyFilters(){
+  const eSel = document.getElementById("tEntitySel"), fSel = document.getElementById("tFySel");
+  if (!eSel || !fSel) return;
+  const all = [...dataTally, ...dataGSTR1, ...dataGSTR3B];
+  const ents = [...new Set(all.map(r => r.Entity))].sort();
+  const fys = [...new Set(all.map(r => r.FY))].sort().reverse();
+  const curE = eSel.value, curF = fSel.value;
+  eSel.innerHTML = '<option value="ALL">All entities</option>' + ents.map(e => `<option value="${tEsc(e)}">${tEsc(e)}</option>`).join("");
+  fSel.innerHTML = fys.map(f => `<option value="${tEsc(f)}">${tEsc(f)}</option>`).join("");
+  if (ents.includes(curE) || curE === "ALL") eSel.value = curE; else if (ents.length) eSel.value = ents[0];
+  if (fys.includes(curF)) fSel.value = curF;
+  else { const withTally = fys.find(f => dataTally.some(r => r.FY === f)); fSel.value = withTally || fys[0] || ""; }
+}
+function tFilter(arr){
+  const ent = document.getElementById("tEntitySel").value, fy = document.getElementById("tFySel").value;
+  return arr.filter(r => (ent === "ALL" || r.Entity === ent) && r.FY === fy);
+}
+function tSeries(rows, f){
+  const a = new Array(12).fill(null);
+  for (const r of rows){ const i = r.FYMonthNo - 1; if (i < 0 || i > 11) continue; const v = r[f]; if (v === undefined || v === null) continue; a[i] = (a[i] ?? 0) + v; }
+  return a.map(x => x === null ? null : round2(x));
+}
+const tCum = (a, lastM) => { let run = 0; return a.map((v, i) => { if (i + 1 > lastM) return null; if (v !== null) run += v; return round2(run); }); };
+const tDiff = (a, b) => a.map((v, i) => (v === null || b[i] === null) ? null : round2(v - b[i]));
+const tSum = (a) => { let any = false, s = 0; for (const v of a) if (v !== null){ s += v; any = true; } return any ? round2(s) : null; };
+
+function cmpStatus(t, refs){
+  const tol = Number(tallyCfg.tolerance); const T = isNaN(tol) ? 1 : tol;
+  if (t === null) return refs.some(x => x !== null) ? {text: "No Tally data", cls: "grey"} : {text: "", cls: ""};
+  const avail = refs.filter(x => x !== null);
+  if (!avail.length) return {text: "GSTR pending", cls: "amber"};
+  if (avail.some(x => Math.abs(t - x) > T)) return {text: "Mismatch", cls: "red"};
+  return refs.some(x => x === null) ? {text: "Matched (partial)", cls: "amber"} : {text: "Matched", cls: "green"};
+}
+const varCell = (v) => (v === null || v === undefined) ? null : {n: v, bad: Math.abs(v) > (isNaN(Number(tallyCfg.tolerance)) ? 1 : Number(tallyCfg.tolerance))};
+
+function cellHtml(c){
+  if (c === null || c === undefined) return "—";
+  if (typeof c === "number") return inr(c);
+  if (typeof c === "object"){
+    if ("n" in c) return c.bad ? `<span class="status-bad">${inr(c.n)}</span>` : inr(c.n);
+    return c.text ? `<span class="badge ${c.cls}">${tEsc(c.text)}</span>` : "";
+  }
+  return tEsc(c);
+}
+function tblHtml(spec){
+  const th = spec.head.map(h => `<th>${tEsc(h)}</th>`).join("");
+  const body = spec.rows.map(r => "<tr>" + r.map(c => `<td>${cellHtml(c)}</td>`).join("") + "</tr>").join("");
+  return `<table class="datatbl"><tr>${th}</tr>${body}</table>`;
+}
+function cellPlain(c){
+  if (c === null || c === undefined) return "";
+  if (typeof c === "object") return "n" in c ? c.n : (c.text || "");
+  return c;
+}
+
+function renderTally(){
+  const hasT = dataTally.length > 0;
+  const empty = document.getElementById("tallyEmpty"), content = document.getElementById("tallyContent");
+  if (!empty || !content) return;
+  empty.style.display = hasT ? "none" : "block";
+  content.style.display = hasT ? "block" : "none";
+  if (!hasT){ lastTallyCalc = null; return; }
+
+  const t = tFilter(dataTally), g1 = tFilter(dataGSTR1), g3 = tFilter(dataGSTR3B);
+  const lastM = Math.max(0, ...[...t, ...g1, ...g3].map(r => r.FYMonthNo));
+  const ent = document.getElementById("tEntitySel").value, fy = document.getElementById("tFySel").value;
+
+  const lastSync = tallyMeta.lastSync ? new Date(tallyMeta.lastSync).toLocaleString() : "never";
+  document.getElementById("tallyMetaPill").textContent = "Tally last read: " + lastSync;
+  const cos = Object.entries(tallyMeta.companies || {}).map(([k, v]) => `${k} = ${v.join(" / ")}`).join("  ·  ");
+  document.getElementById("tallyNote").textContent =
+    (cos ? "Tally companies: " + cos + ".  " : "") +
+    "Variances are Tally minus GSTR and count only months present on both sides. " +
+    "Tally month = voucher date; sales = voucher type \"" + tallyCfg.salesType + "\"; purchases = types containing \"" + tallyCfg.purchaseWord + "\". " +
+    "Credit/debit notes and other voucher types are not included.";
+
+  const S = {t: tSeries(t, "S_Value"), a: tSeries(g1, "TotalValue"), b: tSeries(g3, "S_TotalValue")};
+  const X = {t: tSeries(t, "S_Tax"), a: tSeries(g1, "TotalTax"), b: tSeries(g3, "S_TotalTax")};
+  const H = {
+    I: {t: tSeries(t, "S_IGST"), a: tSeries(g1, "IGST"), b: tSeries(g3, "S_IGST")},
+    C: {t: tSeries(t, "S_CGST"), a: tSeries(g1, "CGST"), b: tSeries(g3, "S_CGST")},
+    S: {t: tSeries(t, "S_SGST"), a: tSeries(g1, "SGST"), b: tSeries(g3, "S_SGST")}
+  };
+  const PV = tSeries(t, "P_Value"), ITC = tSeries(t, "P_Tax"), C3 = tSeries(g3, "ITC_Total"), N3 = tSeries(g3, "NET_Total");
+  const IH = {
+    I: {t: tSeries(t, "P_IGST"), b: tSeries(g3, "ITC_IGST")},
+    C: {t: tSeries(t, "P_CGST"), b: tSeries(g3, "ITC_CGST")},
+    S: {t: tSeries(t, "P_SGST"), b: tSeries(g3, "ITC_SGST")}
+  };
+
+  const TX = {t: tSeries(t, "S_Taxable"), a: tSeries(g1, "TaxableValue"), b: tSeries(g3, "S_TaxableValue")};
+  const NL = {t: tSeries(t, "S_Nil"), a: tSeries(g1, "NilExemptValue"), b: tSeries(g3, "S_NilExemptValue")};
+  const dTa = tDiff(TX.t, TX.a), dTb = tDiff(TX.t, TX.b), dNa = tDiff(NL.t, NL.a), dNb = tDiff(NL.t, NL.b);
+  const dSa = tDiff(S.t, S.a), dSb = tDiff(S.t, S.b), dXa = tDiff(X.t, X.a), dXb = tDiff(X.t, X.b), dI = tDiff(ITC, C3);
+  const cT = tCum(S.t, lastM), cA = tCum(S.a, lastM), cB = tCum(S.b, lastM);
+  const cdSa = tCum(dSa, lastM), cdSb = tCum(dSb, lastM), cITC = tCum(ITC, lastM), cC3 = tCum(C3, lastM), cdI = tCum(dI, lastM), cPV = tCum(PV, lastM);
+  const at = (a) => lastM ? a[lastM - 1] : null;
+
+  const setK = (id, v, tone) => { const el = document.getElementById(id); el.textContent = fmt(v); el.className = "value" + (tone ? " " + tone : ""); };
+  const tol = isNaN(Number(tallyCfg.tolerance)) ? 1 : Number(tallyCfg.tolerance);
+  const tone = (v) => v === null ? "" : (Math.abs(v) <= tol ? "green" : "red");
+  setK("tk1", at(cT)); setK("tk2", at(cdSa), tone(at(cdSa))); setK("tk3", at(cdSb), tone(at(cdSb)));
+  setK("tk4", at(cPV)); setK("tk5", at(cITC)); setK("tk6", at(cdI), tone(at(cdI)));
+
+  const labels = MONTHS.map(m => m.short);
+  const COL = {t: "#E76F51", a: "#1F3A5F", b: "#2A9D8F"};
+  drawChart("chartTallySales", {type: "bar", data: {labels, datasets: [
+    {label: "Tally", backgroundColor: COL.t, data: S.t}, {label: "GSTR-1", backgroundColor: COL.a, data: S.a}, {label: "GSTR-3B", backgroundColor: COL.b, data: S.b}]}, options: baseOpts()});
+  drawChart("chartTallyCum", {type: "line", data: {labels, datasets: [
+    {label: "Tally cum.", borderColor: COL.t, backgroundColor: COL.t, data: cT, ...paletteLine()},
+    {label: "GSTR-1 cum.", borderColor: COL.a, backgroundColor: COL.a, data: cA, ...paletteLine()},
+    {label: "GSTR-3B cum.", borderColor: COL.b, backgroundColor: COL.b, data: cB, ...paletteLine()}]}, options: baseOpts()});
+  drawChart("chartTallyTax", {type: "bar", data: {labels, datasets: [
+    {label: "Tally", backgroundColor: COL.t, data: X.t}, {label: "GSTR-1", backgroundColor: COL.a, data: X.a}, {label: "GSTR-3B", backgroundColor: COL.b, data: X.b}]}, options: baseOpts()});
+  drawChart("chartTallyItc", {type: "bar", data: {labels, datasets: [
+    {label: "Tally ITC", backgroundColor: COL.t, data: ITC}, {label: "GSTR-3B ITC claimed", backgroundColor: COL.b, data: C3}]}, options: baseOpts()});
+
+  const mrows = (fn) => MONTHS.map((m, i) => fn(m, i));
+  const specs = {};
+  specs.sales = {title: "Sales — Tally vs GSTR-1 vs GSTR-3B",
+    head: ["Month","Tally Sales","GSTR-1 Sales","GSTR-3B Sales","Tally − GSTR-1","Tally − GSTR-3B","Status","Cum. Tally","Cum. GSTR-1","Cum. GSTR-3B"],
+    rows: [...mrows((m, i) => [m.name, S.t[i], S.a[i], S.b[i], varCell(dSa[i]), varCell(dSb[i]), cmpStatus(S.t[i], [S.a[i], S.b[i]]), cT[i], cA[i], cB[i]]),
+           ["FY Total", tSum(S.t), tSum(S.a), tSum(S.b), varCell(tSum(dSa)), varCell(tSum(dSb)), "", at(cT), at(cA), at(cB)]]};
+  specs.nil = {title: "Taxable vs Nil-rated/Exempt sales — Tally vs GSTR-1 vs GSTR-3B",
+    head: ["Month","Tally Taxable","GSTR-1 Taxable","GSTR-3B Taxable","Tally − GSTR-1","Tally − GSTR-3B","Tally Nil/Exempt","GSTR-1 Nil/Exempt","GSTR-3B Nil/Exempt","Tally − GSTR-1","Tally − GSTR-3B"],
+    rows: [...mrows((m, i) => [m.name, TX.t[i], TX.a[i], TX.b[i], varCell(dTa[i]), varCell(dTb[i]), NL.t[i], NL.a[i], NL.b[i], varCell(dNa[i]), varCell(dNb[i])]),
+           ["FY Total", tSum(TX.t), tSum(TX.a), tSum(TX.b), varCell(tSum(dTa)), varCell(tSum(dTb)), tSum(NL.t), tSum(NL.a), tSum(NL.b), varCell(tSum(dNa)), varCell(tSum(dNb))]]};
+  specs.tax = {title: "Output tax — Tally vs GSTR-1 vs GSTR-3B",
+    head: ["Month","Tally Tax","GSTR-1 Tax","GSTR-3B Tax","Tally − GSTR-1","Tally − GSTR-3B","Status"],
+    rows: [...mrows((m, i) => [m.name, X.t[i], X.a[i], X.b[i], varCell(dXa[i]), varCell(dXb[i]), cmpStatus(X.t[i], [X.a[i], X.b[i]])]),
+           ["FY Total", tSum(X.t), tSum(X.a), tSum(X.b), varCell(tSum(dXa)), varCell(tSum(dXb)), ""]]};
+  specs.taxHeads = {title: "Output tax by head (IGST / CGST / SGST)",
+    head: ["Month","IGST Tally","IGST GSTR-1","IGST GSTR-3B","CGST Tally","CGST GSTR-1","CGST GSTR-3B","SGST Tally","SGST GSTR-1","SGST GSTR-3B"],
+    rows: [...mrows((m, i) => [m.name, H.I.t[i], H.I.a[i], H.I.b[i], H.C.t[i], H.C.a[i], H.C.b[i], H.S.t[i], H.S.a[i], H.S.b[i]]),
+           ["FY Total", tSum(H.I.t), tSum(H.I.a), tSum(H.I.b), tSum(H.C.t), tSum(H.C.a), tSum(H.C.b), tSum(H.S.t), tSum(H.S.a), tSum(H.S.b)]]};
+  specs.itc = {title: "Purchases & ITC — Tally vs GSTR-3B",
+    head: ["Month","Tally Purchases","Tally ITC","GSTR-3B ITC Claimed (4A)","Tally − 3B Claimed","Status","GSTR-3B Net ITC (4C)","Cum. Tally ITC","Cum. 3B Claimed"],
+    rows: [...mrows((m, i) => [m.name, PV[i], ITC[i], C3[i], varCell(dI[i]), cmpStatus(ITC[i], [C3[i]]), N3[i], cITC[i], cC3[i]]),
+           ["FY Total", tSum(PV), tSum(ITC), tSum(C3), varCell(tSum(dI)), "", tSum(N3), at(cITC), at(cC3)]]};
+  specs.itcHeads = {title: "ITC by head — Tally vs GSTR-3B claimed",
+    head: ["Month","IGST Tally","IGST GSTR-3B","CGST Tally","CGST GSTR-3B","SGST Tally","SGST GSTR-3B"],
+    rows: [...mrows((m, i) => [m.name, IH.I.t[i], IH.I.b[i], IH.C.t[i], IH.C.b[i], IH.S.t[i], IH.S.b[i]]),
+           ["FY Total", tSum(IH.I.t), tSum(IH.I.b), tSum(IH.C.t), tSum(IH.C.b), tSum(IH.S.t), tSum(IH.S.b)]]};
+
+  document.getElementById("tblTallySales").innerHTML = tblHtml(specs.sales);
+  document.getElementById("tblTallyNil").innerHTML = tblHtml(specs.nil);
+  document.getElementById("tblTallyTax").innerHTML = tblHtml(specs.tax);
+  document.getElementById("tblTallyTaxHeads").innerHTML = tblHtml(specs.taxHeads);
+  document.getElementById("tblTallyItc").innerHTML = tblHtml(specs.itc);
+  document.getElementById("tblTallyItcHeads").innerHTML = tblHtml(specs.itcHeads);
+  lastTallyCalc = {specs, ent, fy};
+}
+
+// ------------------------------------------------------------ Excel / PDF
+function exportTallyExcel(){
+  if (!lastTallyCalc){ alert("No Tally data to export yet."); return; }
+  if (typeof XLSX === "undefined"){ alert("The Excel export library failed to load — check your internet connection and try again."); return; }
+  const {specs, ent, fy} = lastTallyCalc;
+  const entLabel = ent === "ALL" ? "All entities" : ent;
+  const safe = (s) => String(s).replace(/[^A-Za-z0-9]+/g, "");
+  const wb = XLSX.utils.book_new();
+  const names = {sales: "Sales Comparison", nil: "Taxable vs Nil-rated", tax: "Tax Comparison", taxHeads: "Tax by Head", itc: "Purchases & ITC", itcHeads: "ITC by Head"};
+  for (const k of Object.keys(names)){
+    const s = specs[k];
+    const aoa = [["GST Tracker — " + s.title], [`Entity: ${entLabel}`, `FY: ${fy}`, `Generated: ${new Date().toLocaleString()}`], [], s.head,
+                 ...s.rows.map(r => r.map(cellPlain))];
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), names[k]);
+  }
+  XLSX.writeFile(wb, `GST_${safe(entLabel)}_${safe(fy)}_TallyComparison.xlsx`);
+}
+function downloadTallyPDF(){
+  if (!lastTallyCalc){ alert("No Tally data to export yet."); return; }
+  const {ent, fy} = lastTallyCalc;
+  const entLabel = ent === "ALL" ? "All entities" : ent;
+  const imgs = ["chartTallySales","chartTallyCum","chartTallyTax","chartTallyItc"].map(id => {
+    const c = document.getElementById(id); if (!c) return "";
+    try{ return `<img src="${c.toDataURL("image/png", 1.0)}" class="printChart">`; } catch(e){ return ""; }
+  }).join("");
+  const tables = ["tblTallySales","tblTallyNil","tblTallyTax","tblTallyTaxHeads","tblTallyItc","tblTallyItcHeads"]
+    .map(id => document.getElementById(id).innerHTML).join("<br><br>");
+  document.getElementById("printArea").innerHTML =
+    `<div class="printHead"><h1>GST Tracker — Tally Comparison</h1>
+     <div class="printMeta">Entity: <b>${tEsc(entLabel)}</b> &nbsp;|&nbsp; Financial Year: <b>${tEsc(fy || "—")}</b> &nbsp;|&nbsp; Generated: ${new Date().toLocaleString()}</div></div>
+     <div class="printCharts">${imgs}</div>${tables}`;
+  document.title = `GST ${entLabel} ${fy || ""} Tally Comparison`.replace(/\s+/g, " ").trim();
+  document.body.classList.add("printing-pdf");
+  setTimeout(() => { window.print(); document.body.classList.remove("printing-pdf"); }, 50);
+}
+
+// -------------------------------------------------------- wiring (additive)
+// Keep the Tally tab in step with the other tabs without editing their code:
+// wrap renderAll (called after every GSTR scan) and driveLoadSnapshot (called after Google sign-in).
+{
+  const _renderAllOrig = renderAll;
+  renderAll = function(){ _renderAllOrig.apply(this, arguments); try{ refreshTallyFilters(); renderTally(); } catch(e){ console.error(e); } };
+  const _driveLoadOrig = driveLoadSnapshot;
+  driveLoadSnapshot = async function(){ await _driveLoadOrig.apply(this, arguments); try{ await tallyDriveLoad(); } catch(e){} };
+}
+document.getElementById("tEntitySel").addEventListener("change", renderTally);
+document.getElementById("tFySel").addEventListener("change", renderTally);
+document.querySelectorAll("nav .tab").forEach(btn => btn.addEventListener("click", () => {
+  document.body.classList.toggle("on-tally", btn.dataset.page === "tally");
+  if (btn.dataset.page === "tally") renderTally();
+}));
+loadTallyLocal();
+
 
 tryReconnect();
 </script>
