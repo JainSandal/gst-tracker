@@ -262,11 +262,17 @@ body.on-tally .filterbar{display:none;}
         <label>Helper address (runs on the Tally PC)<input id="tcBridge" placeholder="http://localhost:9099"></label>
         <label>LK company name in Tally (leave blank to auto-detect)<input id="tcLK" placeholder="Lakhmichand Kundanlal Jain"></label>
         <label>ST company name in Tally (leave blank to auto-detect)<input id="tcST" placeholder="Sanjay Traders"></label>
-        <label>Sales voucher type (exact name)<input id="tcSales" placeholder="Sales"></label>
+        <label>Sales vouchers (type name contains)<input id="tcSales" placeholder="Sales"></label>
         <label>Purchase vouchers (type name contains)<input id="tcPurchase" placeholder="Purchase"></label>
         <label>Sales ledgers treated as nil-rated / exempt (pattern; vouchers with no tax are nil-rated automatically)<input id="tcNil" placeholder="nil|exempt|non.?gst"></label>
         <label>Ledgers to ignore in sales/purchase value (pattern)<input id="tcExclude" placeholder="round|tcs"></label>
         <label>Match tolerance (₹)<input id="tcTol" type="number" min="0" step="0.5" placeholder="1"></label>
+        <label>Taxable vs nil-rated is decided from
+          <select id="tcTaxSrc">
+            <option value="item">Stock item master — GST applicability (recommended)</option>
+            <option value="voucher">GST ledgers in the voucher</option>
+          </select>
+        </label>
         <label>How to read vouchers
           <select id="tcStrategy">
             <option value="auto">Automatic (recommended)</option>
@@ -285,6 +291,7 @@ body.on-tally .filterbar{display:none;}
     </div>
 
     <div id="tallyContent" style="display:none;">
+      <div id="tallyStale" class="tstatus err" style="display:none;">Some saved Tally months were read by an older version and have no taxable / exempt split. Click <b>Refresh from Tally</b> (it will re-read them automatically) to fill the gaps.</div>
       <div class="tfilters">
         <div><label>Entity</label><select id="tEntitySel"></select></div>
         <div><label>Financial Year</label><select id="tFySel"></select></div>
@@ -307,18 +314,22 @@ body.on-tally .filterbar{display:none;}
         <div class="chartcard"><h3>Cumulative FY Sales (Apr–Mar)</h3><canvas id="chartTallyCum"></canvas></div>
       </div>
       <div class="tablewrap"><div id="tblTallySales"></div></div>
+      <details id="tallyMore" class="tset"><summary>Taxable vs nil-rated sales, output tax and tax by head</summary>
       <div class="tablewrap"><div id="tblTallyNil"></div></div>
       <div class="grid2">
         <div class="chartcard"><h3>Monthly Output Tax (IGST + CGST + SGST + Cess)</h3><canvas id="chartTallyTax"></canvas></div>
         <div class="tablewrap" style="margin-bottom:0;"><div id="tblTallyTax"></div></div>
       </div>
       <div class="tablewrap"><div id="tblTallyTaxHeads"></div></div>
+      </details>
 
       <h3 style="color:var(--navy);margin:6px 0 10px;font-size:15px;">Purchases &amp; ITC — Tally vs GSTR-3B</h3>
       <div class="grid2">
         <div class="chartcard"><h3>Monthly ITC — Tally vs GSTR-3B claimed</h3><canvas id="chartTallyItc"></canvas></div>
         <div class="tablewrap" style="margin-bottom:0;"><div id="tblTallyItcHeads"></div></div>
       </div>
+      <div class="tablewrap"><div id="tblTallyPur"></div></div>
+      <div class="tablewrap"><div id="tblTallyPurSplit"></div></div>
       <div class="tablewrap"><div id="tblTallyItc"></div></div>
     </div>
   </section>
@@ -1318,16 +1329,18 @@ document.querySelectorAll("nav .tab").forEach(btn=>{
 
 const TALLY_CFG_KEY = "gstTallyCfg_v1";
 const TALLY_IDB_KEY = "gstTallyData_v1";
+const TALLY_FIRST_FY = 2025;       // earliest financial year read from Tally: FY 2025-26 onwards
 const TALLY_DRIVE_FILE = "gst_tracker_tally_snapshot.json";
 const TALLY_DEFAULT_CFG = {
   bridgeUrl: "http://localhost:9099",
   companies: {LK: "", ST: ""},      // exact Tally company names; blank = auto-detect by keyword
-  salesType: "Sales",               // voucher type counted as sales (exact name)
+  salesType: "Sales",               // voucher types whose name contains this are sales
   purchaseWord: "Purchase",         // voucher types whose name contains this are purchases
   nilLedgers: "nil|exempt|non.?gst",  // sales ledgers whose value is nil-rated / exempt / non-GST
   excludeLedgers: "round|tcs",      // ledgers ignored when adding up taxable value
   tolerance: 1,                     // rupees; differences up to this count as matched
-  strategy: "auto"                  // auto | daybook | collection
+  strategy: "auto",                 // auto | daybook | collection
+  taxSource: "item"                 // item = taxability from the stock item master (GST applicability); voucher = from the voucher GST ledgers
 };
 const ENTITY_KEYWORDS = { LK: /lakhmichand/i, ST: /sanjay\s*traders/i };
 
@@ -1355,7 +1368,7 @@ function fillTallySettingsUi(){
   const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
   set("tcBridge", tallyCfg.bridgeUrl); set("tcLK", tallyCfg.companies.LK || ""); set("tcST", tallyCfg.companies.ST || "");
   set("tcSales", tallyCfg.salesType); set("tcPurchase", tallyCfg.purchaseWord);
-  set("tcExclude", tallyCfg.excludeLedgers); set("tcNil", tallyCfg.nilLedgers); set("tcTol", tallyCfg.tolerance); set("tcStrategy", tallyCfg.strategy);
+  set("tcExclude", tallyCfg.excludeLedgers); set("tcNil", tallyCfg.nilLedgers); set("tcTol", tallyCfg.tolerance); set("tcStrategy", tallyCfg.strategy); set("tcTaxSrc", tallyCfg.taxSource);
 }
 function saveTallyCfg(){
   const get = (id) => (document.getElementById(id).value || "").trim();
@@ -1367,6 +1380,7 @@ function saveTallyCfg(){
   tallyCfg.nilLedgers = get("tcNil");
   const tol = parseFloat(get("tcTol")); tallyCfg.tolerance = isNaN(tol) ? 1 : tol;
   tallyCfg.strategy = get("tcStrategy") || "auto";
+  tallyCfg.taxSource = get("tcTaxSrc") || "item";
   try{ localStorage.setItem(TALLY_CFG_KEY, JSON.stringify(tallyCfg)); } catch(e){}
   setTallyStatus("Settings saved. Re-pull to apply new voucher rules to existing data.", "ok");
   renderTally();
@@ -1437,13 +1451,20 @@ function companiesXml(){
     `<NATIVEMETHOD>Name</NATIVEMETHOD><NATIVEMETHOD>StartingFrom</NATIVEMETHOD><NATIVEMETHOD>BooksFrom</NATIVEMETHOD>` +
     `</COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>`;
 }
-function dayBookXml(company, y, m){
+const DATE_STYLES = {
+  ymd:   (y, m, d) => `${y}${pad2(m)}${pad2(d)}`,
+  dmony: (y, m, d) => `${d}-${MONTH_KEYS[m - 1].charAt(0).toUpperCase() + MONTH_KEYS[m - 1].slice(1, 3)}-${y}`,
+  dmy:   (y, m, d) => `${pad2(d)}-${pad2(m)}-${y}`
+};
+function dayBookXml(company, y, m, style){
+  const f = DATE_STYLES[style || "ymd"];
   return `<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Data</TYPE><ID>Day Book</ID></HEADER>` +
     `<BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>${xmlEsc(company)}</SVCURRENTCOMPANY>` +
-    `<SVFROMDATE>${ymd(y,m,1)}</SVFROMDATE><SVTODATE>${ymd(y,m,lastDayOf(y,m))}</SVTODATE>` +
+    `<SVFROMDATE>${f(y,m,1)}</SVFROMDATE><SVTODATE>${f(y,m,lastDayOf(y,m))}</SVTODATE>` +
     `<SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT><EXPLODEFLAG>Yes</EXPLODEFLAG></STATICVARIABLES></DESC></BODY></ENVELOPE>`;
 }
-function collectionVouchersXml(company, y, m){
+function collectionVouchersXml(company, y, m, style){
+  const f = DATE_STYLES[style || "ymd"];
   const fetchList = [
     "Date","VoucherTypeName","VoucherNumber","PartyLedgerName","IsCancelled","IsOptional","GUID",
     "AllLedgerEntries.LedgerName","AllLedgerEntries.Amount","AllLedgerEntries.IsPartyLedger",
@@ -1453,20 +1474,63 @@ function collectionVouchersXml(company, y, m){
   ].join(",");
   return `<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>GSTTrackerVouchers</ID></HEADER>` +
     `<BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>${xmlEsc(company)}</SVCURRENTCOMPANY>` +
-    `<SVFROMDATE TYPE="Date">${ymd(y,m,1)}</SVFROMDATE><SVTODATE TYPE="Date">${ymd(y,m,lastDayOf(y,m))}</SVTODATE>` +
+    `<SVFROMDATE TYPE="Date">${f(y,m,1)}</SVFROMDATE><SVTODATE TYPE="Date">${f(y,m,lastDayOf(y,m))}</SVTODATE>` +
     `<SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES>` +
     `<TDL><TDLMESSAGE><COLLECTION NAME="GSTTrackerVouchers" ISMODIFY="No"><TYPE>Voucher</TYPE><FETCH>${fetchList}</FETCH></COLLECTION></TDLMESSAGE></TDL>` +
     `</DESC></BODY></ENVELOPE>`;
 }
 
 // ------------------------------------------------------------- XML parsing
+// Tally sometimes writes characters XML does not allow (control characters, numeric references to them,
+// lone surrogates, bare "&"). Clean those up before parsing so one odd narration cannot break a month.
+function cleanTallyText(text){
+  let t = String(text);
+  t = t.replace(/&#(x[0-9a-fA-F]+|\d+);/g, (m, g) => {
+    const n = g[0] === "x" || g[0] === "X" ? parseInt(g.slice(1), 16) : parseInt(g, 10);
+    const ok = n === 9 || n === 10 || n === 13 || (n >= 32 && n <= 0xD7FF) || (n >= 0xE000 && n <= 0xFFFD) || (n >= 0x10000 && n <= 0x10FFFF);
+    return ok ? m : "";
+  });
+  t = t.replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/g, "&amp;");
+  // Tally writes custom-field tags such as <UDF:CRDTTM.LIST> without declaring the "UDF:" prefix, which a strict XML reader refuses.
+  t = t.replace(/<(\/?)([A-Za-z_][\w.\-]*):([A-Za-z_][\w.\-]*)/g, "<$1$2_$3");
+  t = t.replace(/<(?![A-Za-z_\/?!])/g, "&lt;");
+  t = t.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g, "");
+  t = t.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/g, "").replace(/(^|[^\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "$1");
+  return t;
+}
+function recoverVouchers(clean){
+  const blocks = clean.match(/<VOUCHER\b[\s\S]*?<\/VOUCHER>/g);
+  if (!blocks || !blocks.length) return null;
+  const good = []; let bad = 0, firstMsg = "", firstSnippet = "";
+  for (const b of blocks){
+    const d = new DOMParser().parseFromString("<R>" + b + "</R>", "application/xml");
+    const p = d.getElementsByTagName("parsererror");
+    if (p.length){ bad++; if (!firstMsg){ firstMsg = (p[0].textContent || "").replace(/\s+/g, " ").trim().slice(0, 200); firstSnippet = b.slice(0, 600); } }
+    else good.push(b);
+  }
+  if (!good.length && bad) { /* nothing readable */ }
+  const doc = new DOMParser().parseFromString("<ENVELOPE>" + good.join("") + "</ENVELOPE>", "application/xml");
+  if (doc.getElementsByTagName("parsererror").length) return null;
+  return {doc, bad, firstMsg, firstSnippet};
+}
 function parseTallyXml(text){
-  const clean = String(text)
-    .replace(/&#(?:[0-8]|1[1-2]|1[4-9]|2[0-9]|3[01]);/g, "")
-    .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "");
-  const doc = new DOMParser().parseFromString(clean, "application/xml");
-  if (doc.getElementsByTagName("parsererror").length){
-    const e = new Error("Tally's answer could not be read as XML."); e.raw = clean.slice(0, 1500); throw e;
+  const clean = cleanTallyText(text);
+  let doc = new DOMParser().parseFromString(clean, "application/xml");
+  let pe = doc.getElementsByTagName("parsererror");
+  if (pe.length){
+    // One damaged voucher should not lose the whole month: read the vouchers one by one and leave out only the broken ones.
+    const rec = recoverVouchers(clean);
+    if (rec){ doc = rec.doc; doc._bad = rec.bad; doc._badMsg = rec.firstMsg; doc._badSnippet = rec.firstSnippet; pe = doc.getElementsByTagName("parsererror"); }
+  }
+  if (pe.length){
+    const msg = (pe[0].textContent || "").replace(/\s+/g, " ").trim().slice(0, 300);
+    const lc = msg.match(/line\D*(\d+)\D+column\D*(\d+)/i);
+    let around = "";
+    if (lc){
+      const line = clean.split("\n")[+lc[1] - 1] || "", col = +lc[2];
+      around = "\n\nAround the problem (line " + lc[1] + ", column " + lc[2] + "):\n" + line.slice(Math.max(0, col - 150), col + 150);
+    }
+    const e = new Error("Tally's answer could not be read as XML (" + msg + ")."); e.xmlBad = true; e.raw = msg + around + "\n\nStart of the answer:\n" + clean.slice(0, 800); throw e;
   }
   const le = doc.getElementsByTagName("LINEERROR");
   if (le.length) throw new Error("Tally says: " + (le[0].textContent || "").trim());
@@ -1508,43 +1572,148 @@ function taxKind(name){
   if (/cgst|central\s*(goods|gst|tax)/i.test(name)) return "c";
   if (/sgst|utgst|state\s*(goods|gst|tax)/i.test(name)) return "s";
   if (/\bcess\b/i.test(name)) return "ce";
+  // a GST tax ledger whose name does not say which head ("Input GST 18%", "GST Payable"): counted as tax, head unknown
+  if (/(input|output|duties|duty|tax)\b.*gst|gst.*(input|output|payable|receivable|\btax\b|duty)/i.test(name) && !/non[\s-]*gst|exempt|\bnil\b|unregistered/i.test(name)) return "x";
   return null;
 }
 
 // Adds up one month of vouchers.
-//   Sales    = voucher type equal to the sales name; value = credit side of non-party, non-tax ledgers;
+//   Sales    = voucher type whose name contains the sales word; value = credit side of non-party, non-tax ledgers;
 //              tax = net of CGST/SGST/IGST/Cess ledgers.
 //   Purchase = voucher type containing the purchase word; value = debit side of non-party, non-tax ledgers;
 //              ITC = debit side of the tax ledgers only (so reverse-charge output entries are not netted off).
 // Cancelled and optional vouchers are skipped.
-function summariseVouchers(doc, cfg){
+// ------------------------------------------------- item master (GST applicability)
+function masterXml(company, type, variant){
+  const head = `<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>GSTTrackerMaster</ID></HEADER>` +
+    `<BODY><DESC><STATICVARIABLES><SVCURRENTCOMPANY>${xmlEsc(company)}</SVCURRENTCOMPANY><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES>` +
+    `<TDL><TDLMESSAGE><COLLECTION NAME="GSTTrackerMaster" ISMODIFY="No"><TYPE>${type}</TYPE>`;
+  const body = variant === 0
+    ? `<NATIVEMETHOD>Name</NATIVEMETHOD><NATIVEMETHOD>Parent</NATIVEMETHOD><NATIVEMETHOD>GSTApplicable</NATIVEMETHOD><NATIVEMETHOD>GSTDetails.List</NATIVEMETHOD>`
+    : variant === 1 ? `<NATIVEMETHOD>*</NATIVEMETHOD>` : `<FETCH>*</FETCH>`;
+  return head + body + `</COLLECTION></TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>`;
+}
+const nameOfMaster = (c) => (c.getAttribute("NAME") || kidText(c, "NAME") || (c.getElementsByTagName("NAME")[0] || {}).textContent || "").trim();
+const INHERIT_RE = /^$|as per|unknown|use |inherit|undefined|not defined/i;
+function readMasterObjects(doc, tag){
+  const out = new Map();
+  for (const c of Array.from(doc.getElementsByTagName(tag))){
+    const name = nameOfMaster(c); if (!name) continue;
+    const list = [];
+    for (const g of Array.from(c.children).filter(x => /^GSTDETAILS\.LIST$/i.test(x.tagName))){
+      const tEl = g.getElementsByTagName("TAXABILITY")[0];
+      const tax = tEl ? (tEl.textContent || "").trim() : "";
+      const d = parseTallyDate(kidText(g, "APPLICABLEFROM"));
+      list.push({from: d ? d.y * 10000 + d.m * 100 + d.d : 0, tax});
+    }
+    list.sort((a, b) => a.from - b.from);
+    const app = kidText(c, "GSTAPPLICABLE");
+    out.set(name.toLowerCase(), {name, parent: kidText(c, "PARENT").trim(), list, na: /not\s*applicable/i.test(app)});
+  }
+  return out;
+}
+function buildMaster(itemDoc, groupDoc){
+  const items = readMasterObjects(itemDoc, "STOCKITEM"), groups = readMasterObjects(groupDoc, "STOCKGROUP");
+  const pick = (o, ord) => {
+    if (!o || !o.list.length) return "";
+    let cur = null; for (const e of o.list){ if (e.from <= ord) cur = e; }
+    if (!cur) cur = o.list[0];
+    return cur.tax;
+  };
+  const taxOf = (name, ord) => {
+    let o = items.get(String(name).toLowerCase()); if (!o) return null;
+    let t = pick(o, ord);
+    if (!INHERIT_RE.test(t)) return t;
+    if (o.na) return "Non-GST";
+    let p = o.parent, depth = 0;
+    while (p && depth++ < 12){
+      const g = groups.get(p.toLowerCase()); if (!g) break;
+      const gt = pick(g, ord);
+      if (!INHERIT_RE.test(gt)) return gt;
+      if (g.na) return "Non-GST";
+      p = g.parent;
+    }
+    return null;
+  };
+  let nTax = 0, sampleList = [];
+  items.forEach(o => { const t = taxOf(o.name, 99999999); if (t){ nTax++; if (sampleList.length < 4) sampleList.push(o.name + " → " + t); } });
+  return {items, groups, nItems: items.size, nTax, taxOf, sampleList};
+}
+async function ensureItemMaster(company){
+  tallyRuntime.items = tallyRuntime.items || {};
+  if (tallyRuntime.items[company]) return tallyRuntime.items[company];
+  const res = {ok: false, company, nItems: 0, nTax: 0, error: "", raw: "", sampleList: []};
+  tallyRuntime.items[company] = res;
+  if (tallyCfg.taxSource !== "item"){ res.error = "voucher GST ledgers selected in settings"; return res; }
+  try{
+    for (let variant = 0; variant < 3; variant++){
+      let iDoc, gDoc;
+      try{
+        iDoc = parseTallyXml(await tallyPost(masterXml(company, "StockItem", variant)));
+        gDoc = parseTallyXml(await tallyPost(masterXml(company, "StockGroup", variant)));
+      } catch(e){ res.error = tallyErrText(e); if (e && e.raw) res.raw = e.raw; continue; }
+      const m = buildMaster(iDoc, gDoc);
+      res.nItems = m.nItems; res.nTax = m.nTax; res.sampleList = m.sampleList; res.raw = (iDoc._raw || "").slice(0, 1200);
+      if (m.nItems > 0 && m.nTax > 0){ Object.assign(res, m, {ok: true, error: ""}); return res; }
+      res.error = m.nItems ? "stock items were found but none shows a GST taxability" : "no stock items were returned";
+    }
+  } catch(e){ res.error = tallyErrText(e); }
+  return res;
+}
+
+function summariseVouchers(doc, cfg, wantY, wantM, master){
   const salesType = (cfg.salesType || "Sales").trim().toLowerCase();
   const purWord = (cfg.purchaseWord || "Purchase").trim().toLowerCase();
   let exclRe = null; try{ exclRe = cfg.excludeLedgers ? new RegExp(cfg.excludeLedgers, "i") : null; } catch(e){}
   let nilRe = null; try{ nilRe = cfg.nilLedgers ? new RegExp(cfg.nilLedgers, "i") : null; } catch(e){}
-  const mk = () => ({v: 0, i: 0, c: 0, s: 0, ce: 0, n: 0, tv: 0, nv: 0});
+  const mk = () => ({v: 0, i: 0, c: 0, s: 0, ce: 0, x: 0, n: 0, tv: 0, nv: 0});
   const S = mk(), P = mk();
   const typesSeen = {}; const seen = new Set();
-  let total = 0, cancelled = 0, optional = 0, withEntries = 0, sample = null;
+  let total = 0, cancelled = 0, optional = 0, withEntries = 0, sample = null, outside = 0, dmin = null, dmax = null;
+  const lineStats = {item: 0, fallback: 0, unknown: new Set()};
 
   for (const v of Array.from(doc.getElementsByTagName("VOUCHER"))){
     const type = (v.getAttribute("VCHTYPE") || kidText(v, "VOUCHERTYPENAME") || "").trim();
     const key = (v.getAttribute("REMOTEID") || kidText(v, "GUID") || kidText(v, "MASTERID") || "") +
                 "|" + type + "|" + kidText(v, "VOUCHERNUMBER") + "|" + kidText(v, "DATE");
     if (seen.has(key)) continue; seen.add(key);
+    const vd = parseTallyDate(kidText(v, "DATE"));
+    if (vd){
+      const ord = vd.y * 10000 + vd.m * 100 + vd.d;
+      if (dmin === null || ord < dmin) dmin = ord;
+      if (dmax === null || ord > dmax) dmax = ord;
+      // Only vouchers dated inside the month being read count; Tally may hand back more than was asked for.
+      if (wantY && (vd.y !== wantY || vd.m !== wantM)){ outside++; continue; }
+    }
     total++;
     const lt = type.toLowerCase();
-    const kind = lt === salesType ? "S" : (purWord && lt.includes(purWord) ? "P" : null);
+    const kind = (salesType && lt.includes(salesType)) ? "S" : (purWord && lt.includes(purWord) ? "P" : null);
     const ts = typesSeen[type] || (typesSeen[type] = {n: 0, kind});
     ts.n++;
 
-    const entries = [];
+    // Tally can list the same ledger line twice: on the voucher itself and again inside the item lines
+    // (accounting allocations), and some versions write both LEDGERENTRIES.LIST and ALLLEDGERENTRIES.LIST.
+    // Collect the lines by where they sit, then count each line once.
+    const ledgerLvl = [], allocLvl = [];
     for (const ln of Array.from(v.getElementsByTagName("LEDGERNAME"))){
       const p = ln.parentNode; if (!p || p.nodeType !== 1) continue;
       const at = kidText(p, "AMOUNT"); if (at === "") continue;
       const amt = parseFloat(at.replace(/,/g, "")); if (isNaN(amt)) continue;
-      entries.push({name: (ln.textContent || "").trim(), amt, party: /^yes$/i.test(kidText(p, "ISPARTYLEDGER"))});
+      const e = {name: (ln.textContent || "").trim(), amt, party: /^yes$/i.test(kidText(p, "ISPARTYLEDGER")), ptag: p.tagName, inv: ""};
+      for (let a = p.parentNode; a && a.nodeType === 1 && a !== v; a = a.parentNode){ if (/INVENTORYENTRIES/i.test(a.tagName)){ e.inv = a.tagName; break; } }
+      (/LEDGERENTRIES\.LIST$/i.test(p.tagName) && !e.inv ? ledgerLvl : allocLvl).push(e);
     }
+    const keepOneKind = (arr, key, preferRe) => {
+      const kinds = new Set(arr.map(e => e[key]));
+      if (kinds.size < 2) return arr;
+      const pref = [...kinds].find(k => preferRe.test(k)) || [...kinds][0];
+      return arr.filter(e => e[key] === pref);
+    };
+    const A = keepOneKind(ledgerLvl, "ptag", /^ALL/i);
+    const B = keepOneKind(allocLvl, "inv", /^ALL/i);
+    const sumA = A.reduce((s, e) => s + e.amt, 0);
+    // If the voucher's own lines already balance, the item-line allocations repeat them; if not, they hold the missing sales/purchase ledger.
+    const entries = (!A.length || (B.length && Math.abs(sumA) > 1)) ? A.concat(B) : A;
     if (entries.length) withEntries++;
     if (/^yes$/i.test(kidText(v, "ISCANCELLED"))){ cancelled++; continue; }
     if (/^yes$/i.test(kidText(v, "ISOPTIONAL"))){ optional++; continue; }
@@ -1556,43 +1725,86 @@ function summariseVouchers(doc, cfg){
       let mi = 0; entries.forEach((e, i) => { if (Math.abs(e.amt) > Math.abs(entries[mi].amt)) mi = i; });
       isParty = entries.map((e, i) => i === mi);
     }
-    let other = 0, nilPart = 0; const net = {i: 0, c: 0, s: 0, ce: 0}, deb = {i: 0, c: 0, s: 0, ce: 0};
+    let other = 0, nilPart = 0; const net = {i: 0, c: 0, s: 0, ce: 0, x: 0}, deb = {i: 0, c: 0, s: 0, ce: 0, x: 0}; let taxAbs = 0;
     entries.forEach((e, idx) => {
       if (isParty[idx]) return;
       const tk = taxKind(e.name);
-      if (tk){ net[tk] += e.amt; if (e.amt < 0) deb[tk] += -e.amt; return; }
+      if (tk){ net[tk] += e.amt; taxAbs += Math.abs(e.amt); if (e.amt < 0) deb[tk] += -e.amt; return; }
       if (exclRe && exclRe.test(e.name)) return;
       other += e.amt;
       if (nilRe && nilRe.test(e.name)) nilPart += e.amt;
     });
     const T = kind === "S" ? S : P;
+    // Taxable vs nil-rated from the stock item master (GST applicability of each item line), when available
+    let split = null;
+    if (master && master.ok){
+      const sgn = kind === "S" ? 1 : -1;
+      let invEls = Array.from(v.children).filter(c => /INVENTORYENTRIES(IN|OUT)?\.LIST$/i.test(c.tagName));
+      const tags = new Set(invEls.map(c => c.tagName));
+      if (tags.size > 1){ const keep = [...tags].find(t => /^ALL/i.test(t)) || [...tags][0]; invEls = invEls.filter(c => c.tagName === keep); }
+      let tvL = 0, nvL = 0, unL = 0, nUnknown = 0;
+      const ord = vd ? vd.y * 10000 + vd.m * 100 + vd.d : 99999999;
+      for (const el of invEls){
+        const nm = kidText(el, "STOCKITEMNAME").trim(); if (!nm) continue;
+        let amt = parseFloat(kidText(el, "AMOUNT").replace(/,/g, ""));
+        if (isNaN(amt)){ amt = 0; for (const al of Array.from(el.children).filter(c => /ACCOUNTINGALLOCATIONS\.LIST$/i.test(c.tagName))){ const a2 = parseFloat(kidText(al, "AMOUNT").replace(/,/g, "")); if (!isNaN(a2)) amt += a2; } }
+        const tx = master.taxOf(nm, ord);
+        const val = sgn * amt;
+        if (tx === null){ unL += val; nUnknown++; lineStats.fallback++; if (lineStats.unknown.size < 8) lineStats.unknown.add(nm); }
+        else { lineStats.item++; if (/^taxable/i.test(tx)) tvL += val; else nvL += val; }
+      }
+      const unTaxable = taxAbs >= 0.005;
+      if (unTaxable) tvL += unL; else nvL += unL;
+      const sumL = tvL + nvL;
+      if (Math.abs(sumL) > 0.005){ const f = (sgn * other) / sumL; split = {tv: tvL * f, nv: nvL * f}; }
+    }
     if (kind === "S"){
       // taxable vs nil-rated: a sales voucher carrying no tax at all is nil-rated/exempt; otherwise only ledgers named nil/exempt are
-      const taxNet = net.i + net.c + net.s + net.ce;
-      if (Math.abs(taxNet) < 0.005){ T.nv += other; } else { T.nv += nilPart; T.tv += other - nilPart; }
-      T.v += other; T.i += net.i; T.c += net.c; T.s += net.s; T.ce += net.ce; }
-    else { T.v += -other; T.i += deb.i; T.c += deb.c; T.s += deb.s; T.ce += deb.ce; }
+      if (split){ T.tv += split.tv; T.nv += split.nv; }
+      else if (taxAbs < 0.005){ T.nv += other; } else { T.nv += nilPart; T.tv += other - nilPart; }
+      T.v += other; T.i += net.i; T.c += net.c; T.s += net.s; T.ce += net.ce; T.x += net.x; }
+    else {
+      // purchases with no tax at all (unregistered / exempt / nil-rated sellers) are tracked apart from taxable purchases
+      if (split){ T.tv += split.tv; T.nv += split.nv; }
+      else if (taxAbs < 0.005){ T.nv += -other; } else { T.nv += -nilPart; T.tv += -other + nilPart; }
+      T.v += -other; T.i += deb.i; T.c += deb.c; T.s += deb.s; T.ce += deb.ce; T.x += deb.x;
+    }
     T.n++;
     if (!sample) sample = {type, kind, party: partyName, value: kind === "S" ? other : -other, entries: entries.slice(0, 8)};
   }
-  const r2 = (o) => { for (const k of ["v","i","c","s","ce","tv","nv"]) o[k] = round2(o[k]); return o; };
-  return {S: r2(S), P: r2(P), typesSeen, total, cancelled, optional, withEntries, sample};
+  const r2 = (o) => { for (const k of ["v","i","c","s","ce","x","tv","nv"]) o[k] = round2(o[k]); return o; };
+  return {S: r2(S), P: r2(P), typesSeen, total, cancelled, optional, withEntries, sample, outside, dmin, dmax, lineStats};
 }
 
+const FETCH_COMBOS = [
+  {s: "daybook", d: "ymd"}, {s: "daybook", d: "dmony"}, {s: "collection", d: "ymd"},
+  {s: "collection", d: "dmony"}, {s: "daybook", d: "dmy"}, {s: "collection", d: "dmy"}
+];
+const ordStr = (o) => o ? `${String(o).slice(6)}-${String(o).slice(4, 6)}-${String(o).slice(0, 4)}` : "—";
+// Reads one month. Tally is asked for exactly that month; if it answers with other dates (it ignores the range in
+// some set-ups) the other request styles are tried, and if none works the month is reported instead of guessed.
 async function fetchMonthSummary(company, y, m){
   const cfgStrat = tallyCfg.strategy || "auto";
-  const order = cfgStrat === "auto" ? (tallyRuntime.strategy ? [tallyRuntime.strategy] : ["daybook", "collection"]) : [cfgStrat];
-  let last = null;
-  for (let i = 0; i < order.length; i++){
-    const s = order[i];
-    const xml = s === "collection" ? collectionVouchersXml(company, y, m) : dayBookXml(company, y, m);
+  let combos = FETCH_COMBOS.filter(c => cfgStrat === "auto" || c.s === cfgStrat);
+  if (tallyRuntime.combo) combos = [tallyRuntime.combo];
+  const tried = []; let emptyOk = null, anyOutside = false, lastSum = null;
+  for (const c of combos){
+    const xml = c.s === "collection" ? collectionVouchersXml(company, y, m, c.d) : dayBookXml(company, y, m, c.d);
     const doc = parseTallyXml(await tallyPost(xml));
-    const sum = summariseVouchers(doc, tallyCfg);
-    sum.strategy = s; sum.raw = doc._raw ? doc._raw.slice(0, 1500) : "";
-    last = sum;
-    if (sum.total > 0 && sum.withEntries > 0){ if (cfgStrat === "auto") tallyRuntime.strategy = s; return sum; }
+    const sum = summariseVouchers(doc, tallyCfg, y, m, tallyRuntime.items ? tallyRuntime.items[company] : null);
+    sum.strategy = c.s; sum.dateStyle = c.d; sum.badVouchers = doc._bad || 0; sum.badMsg = doc._badMsg || ""; sum.badSnippet = doc._badSnippet || ""; sum.raw = doc._raw ? doc._raw.slice(0, 1500) : "";
+    tried.push(`${c.s} / date ${c.d}: ${sum.total} in the month, ${sum.outside} dated outside it (Tally returned dates ${ordStr(sum.dmin)} to ${ordStr(sum.dmax)})`);
+    if (sum.outside > 0) anyOutside = true;
+    lastSum = sum;
+    if (sum.total > 0 && sum.withEntries > 0){ tallyRuntime.combo = c; tallyRuntime.honors = sum.outside === 0; return sum; }
+    if (sum.outside === 0 && sum.total === 0 && !emptyOk) emptyOk = sum;
+    if (tallyRuntime.combo && sum.outside === 0) return sum;
   }
-  return last;
+  // A month counts as empty only if no request style saw vouchers from other dates (otherwise an "empty" answer
+  // may just be a style Tally does not support, and zeros would be recorded by mistake).
+  if (!anyOutside) return emptyOk || lastSum;
+  const e = new Error(`Tally did not return the vouchers for ${MONTHS.find(x => x.monthNo === m).name} ${y} — it keeps sending vouchers from other dates.`);
+  e.xmlBad = true; e.raw = "Requested " + MONTHS.find(x => x.monthNo === m).name + " " + y + " for " + company + ". What came back:\n" + tried.join("\n"); throw e;
 }
 
 // ------------------------------------------------------- companies & plan
@@ -1616,12 +1828,12 @@ const NOW = () => { const d = new Date(); return {y: d.getFullYear(), m: d.getMo
 function companyFYs(co){
   const n = NOW(), cur = fyStartYearOf(n.y, n.m);
   let start = co.booksFrom ? fyStartYearOf(co.booksFrom.y, co.booksFrom.m) : 2017;
-  start = Math.max(start, 2017);
+  start = Math.max(start, TALLY_FIRST_FY);
   const out = []; for (let y = start; y <= cur; y++) out.push(y); return out;
 }
 function monthsOfFY(sy, co){
   const n = NOW(), nowIdx = n.y * 12 + n.m;
-  const floor = Math.max(2017 * 12 + 7, co.booksFrom ? co.booksFrom.y * 12 + co.booksFrom.m : 0); // GST began July 2017
+  const floor = Math.max(TALLY_FIRST_FY * 12 + 4, co.booksFrom ? co.booksFrom.y * 12 + co.booksFrom.m : 0); // GST began July 2017
   const out = [];
   for (let k = 0; k < 12; k++){
     const m = ((3 + k) % 12) + 1, y = m >= 4 ? sy : sy + 1, idx = y * 12 + m;
@@ -1636,7 +1848,7 @@ async function refreshTally(mode){
   if (mode === "all" && !confirm("Re-read every year from Tally for both companies? This can take several minutes.")) return;
   tallyCancelFlag = false; tallyRuntime = {strategy: null};
   setTallyBusy(true); document.getElementById("tallyDiag").style.display = "none";
-  const results = new Map(); let runMode = mode, note = "";
+  const results = new Map(); let runMode = mode, note = ""; const skipped = []; let skippedDiag = ""; let badTotal = 0, badFirst = "";
   try{
     setTallyStatus("Checking the Tally helper…");
     const ping = await bridgePing();
@@ -1652,7 +1864,7 @@ async function refreshTally(mode){
     const n = NOW(), curFy = fyStartYearOf(n.y, n.m);
     const tasks = []; let totalMonths = 0;
     for (const ent of Object.keys(map)){
-      const eff = mode === "auto" ? (dataTally.some(r => r.Entity === ent) ? "quick" : "all") : mode;
+      const eff = mode === "auto" ? (dataTally.some(r => r.Entity === ent) ? (dataTally.some(r => r.Entity === ent && r.P_Taxable === undefined) ? "all" : "quick") : "all") : mode;   // months saved by an older version lack the taxable/no-tax split, so they are read again
       if (eff === "all" && mode === "auto") runMode = "all";
       for (const co of map[ent]){
         let fys = companyFYs(co);
@@ -1664,21 +1876,37 @@ async function refreshTally(mode){
       }
     }
     let done = 0;
+    const masterMsgs = []; let lineItem = 0, lineFallback = 0; const unknownItems = new Set();
     outer:
     for (const t of tasks){
+      if (tallyCfg.taxSource === "item" && !(tallyRuntime.items && tallyRuntime.items[t.co.name])){
+        setTallyStatus(`${t.ent} · reading the item master (GST applicability)…`);
+        const mst = await ensureItemMaster(t.co.name);
+        if (!mst.ok) masterMsgs.push(`${t.ent}: item master not usable (${mst.error || "no data"}) — voucher GST ledgers were used instead`);
+      }
       for (const {y, m} of t.months){
         if (tallyCancelFlag){ note = "Stopped early — kept what was read so far. " + note; break outer; }
         setTallyStatus(`${t.ent} · ${fyLabel(t.sy)} · ${MONTHS.find(x => x.monthNo === m).short} ${y}  (${done + 1} of ${totalMonths})`);
         setTallyProgress(done, totalMonths);
-        const sum = await fetchMonthSummary(t.co.name, y, m);
+        let sum;
+        try{ sum = await fetchMonthSummary(t.co.name, y, m); }
+        catch(err){
+          if (!err || !err.xmlBad) throw err;
+          done++; skipped.push(`${t.ent} ${MONTHS.find(x => x.monthNo === m).short} ${y}`);
+          if (!skippedDiag) skippedDiag = `First unreadable month: ${t.ent} ${MONTHS.find(x => x.monthNo === m).short} ${y}\n\n` + err.raw;
+          continue;
+        }
         done++;
+        if (sum.lineStats){ lineItem += sum.lineStats.item; lineFallback += sum.lineStats.fallback; sum.lineStats.unknown.forEach(x => unknownItems.add(x)); }
+        if (sum.badVouchers){ badTotal += sum.badVouchers; if (!badFirst) badFirst = `${t.ent} ${MONTHS.find(x => x.monthNo === m).short} ${y}: ${sum.badMsg}\n${sum.badSnippet}`; }
         const fy = fyLabel(fyStartYearOf(y, m));
         const row = {
           Entity: t.ent, FY: fy, MonthNo: m, FYMonthNo: fyMonthNoOf(m), Company: t.co.name,
+          TaxSrc: (tallyRuntime.items && tallyRuntime.items[t.co.name] && tallyRuntime.items[t.co.name].ok) ? "item" : "voucher",
           S_Value: sum.S.v, S_Taxable: sum.S.tv, S_Nil: sum.S.nv, S_IGST: sum.S.i, S_CGST: sum.S.c, S_SGST: sum.S.s, S_Cess: sum.S.ce,
-          S_Tax: round2(sum.S.i + sum.S.c + sum.S.s + sum.S.ce), S_Count: sum.S.n,
-          P_Value: sum.P.v, P_IGST: sum.P.i, P_CGST: sum.P.c, P_SGST: sum.P.s, P_Cess: sum.P.ce,
-          P_Tax: round2(sum.P.i + sum.P.c + sum.P.s + sum.P.ce), P_Count: sum.P.n
+          S_Tax: round2(sum.S.i + sum.S.c + sum.S.s + sum.S.ce + sum.S.x), S_Count: sum.S.n,
+          P_Value: sum.P.v, P_Taxable: sum.P.tv, P_Nil: sum.P.nv, P_IGST: sum.P.i, P_CGST: sum.P.c, P_SGST: sum.P.s, P_Cess: sum.P.ce,
+          P_Tax: round2(sum.P.i + sum.P.c + sum.P.s + sum.P.ce + sum.P.x), P_Count: sum.P.n
         };
         const k = `${row.Entity}|${row.FY}|${row.MonthNo}`, prev = results.get(k);
         if (!prev || (row.S_Count + row.P_Count) > (prev.S_Count + prev.P_Count)) results.set(k, row);
@@ -1687,6 +1915,10 @@ async function refreshTally(mode){
     setTallyProgress(0, 0);
     mergeTallyRows(results, runMode, map);
     await persistTally(); refreshTallyFilters(); renderTally();
+    if (masterMsgs.length) note = masterMsgs.join("; ") + ". " + note;
+    if (lineFallback) note = `${lineFallback} item line(s) had no GST taxability in the item master and followed the voucher's GST ledgers instead (e.g. ${[...unknownItems].slice(0, 4).join(", ")}). ` + note;
+    if (badTotal){ note = `${badTotal} damaged voucher(s) in Tally's answer were left out (they could not be read). ` + note; if (!skipped.length) showDiag("First damaged voucher — " + badFirst); }
+    if (skipped.length){ note = `${skipped.length} month(s) could not be read and were skipped: ${skipped.slice(0, 12).join(", ")}${skipped.length > 12 ? "…" : ""}. ` + note; showDiag(skippedDiag); }
     const saved = await tallyDriveSave();
     const msg = `Read ${results.size} month(s) from Tally at ${new Date().toLocaleTimeString()}. ` +
       (saved === true ? "Saved to your Google Drive snapshot." :
@@ -1732,6 +1964,15 @@ async function testTally(){
     const ent0 = Object.keys(map)[0];
     if (!ent0){ log("\nNothing to test — fix the company names first."); return; }
     const co = map[ent0][0];
+    for (const ent of Object.keys(map)){
+      for (const c of map[ent]){
+        if (tallyCfg.taxSource !== "item") break;
+        log("\n   Item master of " + c.name + " (GST applicability):");
+        const mst = await ensureItemMaster(c.name);
+        if (mst.ok){ log(`   ✓ ${mst.nItems} stock items, ${mst.nTax} with a GST taxability. e.g. ` + mst.sampleList.join("; ")); }
+        else { log(`   ✗ not usable: ${mst.error || "no data"}. Voucher GST ledgers will be used instead.`); if (mst.raw) log("   What Tally sent (first part):\n" + mst.raw.slice(0, 700)); }
+      }
+    }
     log("\n4. Reading recent vouchers of " + co.name + " …");
     const n = NOW(); let y = n.y, m = n.m, sum = null;
     for (let tries = 0; tries < 7; tries++){
@@ -1744,7 +1985,8 @@ async function testTally(){
       if (sum && sum.raw) log("\n   First part of Tally's answer:\n" + sum.raw);
       return;
     }
-    log(`   Month read: ${MONTHS.find(x => x.monthNo === m).name} ${y}  ·  method: ${sum.strategy === "collection" ? "voucher collection" : "Day Book export"}`);
+    log(`   Month read: ${MONTHS.find(x => x.monthNo === m).name} ${y}  ·  method: ${sum.strategy === "collection" ? "voucher collection" : "Day Book export"} (dates sent as ${sum.dateStyle})`);
+    if (sum.outside) log(`   Note: Tally also sent ${sum.outside} voucher(s) dated outside that month; they were ignored.`);
     log(`   Vouchers: ${sum.total}  (cancelled ${sum.cancelled}, optional ${sum.optional}, with ledger lines ${sum.withEntries})`);
     log("   Voucher types seen:");
     Object.entries(sum.typesSeen).sort((a, b) => b[1].n - a[1].n).forEach(([t, o]) =>
@@ -1757,6 +1999,7 @@ async function testTally(){
       log(`   ${sum.sample.type} · party "${sum.sample.party}" · value ${inr(sum.sample.value)}`);
       sum.sample.entries.forEach(e => log(`     ${e.party ? "[party] " : "        "}${e.name}: ${e.amt}`));
     }
+    if (sum.lineStats && (sum.lineStats.item || sum.lineStats.fallback)) log(`\n   Item lines classified from the item master: ${sum.lineStats.item}; not found in the master (voucher GST ledgers used): ${sum.lineStats.fallback}` + (sum.lineStats.unknown.size ? " — e.g. " + [...sum.lineStats.unknown].slice(0, 4).join(", ") : ""));
     log("\n✓ Connection works.");
   } catch(e){
     log("\n✗ " + tallyErrText(e));
@@ -1826,6 +2069,7 @@ async function tallyDriveLoad(){
 
 // ------------------------------------------------------------- the tab view
 function refreshTallyFilters(){
+  dataTally = dataTally.filter(r => parseInt(String(r.FY).slice(3, 7), 10) >= TALLY_FIRST_FY);   // drop any older years saved earlier
   const eSel = document.getElementById("tEntitySel"), fSel = document.getElementById("tFySel");
   if (!eSel || !fSel) return;
   const all = [...dataTally, ...dataGSTR1, ...dataGSTR3B];
@@ -1893,14 +2137,16 @@ function renderTally(){
   const lastM = Math.max(0, ...[...t, ...g1, ...g3].map(r => r.FYMonthNo));
   const ent = document.getElementById("tEntitySel").value, fy = document.getElementById("tFySel").value;
 
+  const stale = dataTally.some(r => r.P_Taxable === undefined || r.S_Taxable === undefined);
+  document.getElementById("tallyStale").style.display = stale ? "block" : "none";
   const lastSync = tallyMeta.lastSync ? new Date(tallyMeta.lastSync).toLocaleString() : "never";
   document.getElementById("tallyMetaPill").textContent = "Tally last read: " + lastSync;
   const cos = Object.entries(tallyMeta.companies || {}).map(([k, v]) => `${k} = ${v.join(" / ")}`).join("  ·  ");
   document.getElementById("tallyNote").textContent =
     (cos ? "Tally companies: " + cos + ".  " : "") +
     "Variances are Tally minus GSTR and count only months present on both sides. " +
-    "Tally month = voucher date; sales = voucher type \"" + tallyCfg.salesType + "\"; purchases = types containing \"" + tallyCfg.purchaseWord + "\". " +
-    "Credit/debit notes and other voucher types are not included.";
+    "Tally month = voucher date; sales = types containing \"" + tallyCfg.salesType + "\"; purchases = types containing \"" + tallyCfg.purchaseWord + "\". " +
+    "GSTR-3B purchases = inward supplies that carry no ITC: Table 5 (exempt / nil-rated / composition / non-GST) plus Table 3.1(d) reverse charge; they are compared with Tally purchases that carry no tax. Credit/debit notes and other voucher types are not included.";
 
   const S = {t: tSeries(t, "S_Value"), a: tSeries(g1, "TotalValue"), b: tSeries(g3, "S_TotalValue")};
   const X = {t: tSeries(t, "S_Tax"), a: tSeries(g1, "TotalTax"), b: tSeries(g3, "S_TotalTax")};
@@ -1919,6 +2165,8 @@ function renderTally(){
   const TX = {t: tSeries(t, "S_Taxable"), a: tSeries(g1, "TaxableValue"), b: tSeries(g3, "S_TaxableValue")};
   const NL = {t: tSeries(t, "S_Nil"), a: tSeries(g1, "NilExemptValue"), b: tSeries(g3, "S_NilExemptValue")};
   const dTa = tDiff(TX.t, TX.a), dTb = tDiff(TX.t, TX.b), dNa = tDiff(NL.t, NL.a), dNb = tDiff(NL.t, NL.b);
+  const PN = tSeries(t, "P_Nil"), PT = tSeries(t, "P_Taxable"), I3 = tSeries(g3, "PUR_Total");
+  const dPN = tDiff(PN, I3), cPN = tCum(PN, lastM), cI3 = tCum(I3, lastM), cPV0 = tCum(tSeries(t, "P_Value"), lastM);
   const dSa = tDiff(S.t, S.a), dSb = tDiff(S.t, S.b), dXa = tDiff(X.t, X.a), dXb = tDiff(X.t, X.b), dI = tDiff(ITC, C3);
   const cT = tCum(S.t, lastM), cA = tCum(S.a, lastM), cB = tCum(S.b, lastM);
   const cdSa = tCum(dSa, lastM), cdSb = tCum(dSb, lastM), cITC = tCum(ITC, lastM), cC3 = tCum(C3, lastM), cdI = tCum(dI, lastM), cPV = tCum(PV, lastM);
@@ -1945,10 +2193,10 @@ function renderTally(){
 
   const mrows = (fn) => MONTHS.map((m, i) => fn(m, i));
   const specs = {};
-  specs.sales = {title: "Sales — Tally vs GSTR-1 vs GSTR-3B",
-    head: ["Month","Tally Sales","GSTR-1 Sales","GSTR-3B Sales","Tally − GSTR-1","Tally − GSTR-3B","Status","Cum. Tally","Cum. GSTR-1","Cum. GSTR-3B"],
-    rows: [...mrows((m, i) => [m.name, S.t[i], S.a[i], S.b[i], varCell(dSa[i]), varCell(dSb[i]), cmpStatus(S.t[i], [S.a[i], S.b[i]]), cT[i], cA[i], cB[i]]),
-           ["FY Total", tSum(S.t), tSum(S.a), tSum(S.b), varCell(tSum(dSa)), varCell(tSum(dSb)), "", at(cT), at(cA), at(cB)]]};
+  specs.sales = {title: "Monthly Sales — Tally vs GSTR-1 vs GSTR-3B (with cumulative)",
+    head: ["Month","Tally Sales","Tally Cumulative","GSTR-1 Sales","GSTR-1 Cumulative","GSTR-3B Sales","GSTR-3B Cumulative","Tally − GSTR-1","Tally − GSTR-3B","Status"],
+    rows: [...mrows((m, i) => [m.name, S.t[i], cT[i], S.a[i], cA[i], S.b[i], cB[i], varCell(dSa[i]), varCell(dSb[i]), cmpStatus(S.t[i], [S.a[i], S.b[i]])]),
+           ["FY Total", tSum(S.t), at(cT), tSum(S.a), at(cA), tSum(S.b), at(cB), varCell(tSum(dSa)), varCell(tSum(dSb)), ""]]};
   specs.nil = {title: "Taxable vs Nil-rated/Exempt sales — Tally vs GSTR-1 vs GSTR-3B",
     head: ["Month","Tally Taxable","GSTR-1 Taxable","GSTR-3B Taxable","Tally − GSTR-1","Tally − GSTR-3B","Tally Nil/Exempt","GSTR-1 Nil/Exempt","GSTR-3B Nil/Exempt","Tally − GSTR-1","Tally − GSTR-3B"],
     rows: [...mrows((m, i) => [m.name, TX.t[i], TX.a[i], TX.b[i], varCell(dTa[i]), varCell(dTb[i]), NL.t[i], NL.a[i], NL.b[i], varCell(dNa[i]), varCell(dNb[i])]),
@@ -1961,8 +2209,20 @@ function renderTally(){
     head: ["Month","IGST Tally","IGST GSTR-1","IGST GSTR-3B","CGST Tally","CGST GSTR-1","CGST GSTR-3B","SGST Tally","SGST GSTR-1","SGST GSTR-3B"],
     rows: [...mrows((m, i) => [m.name, H.I.t[i], H.I.a[i], H.I.b[i], H.C.t[i], H.C.a[i], H.C.b[i], H.S.t[i], H.S.a[i], H.S.b[i]]),
            ["FY Total", tSum(H.I.t), tSum(H.I.a), tSum(H.I.b), tSum(H.C.t), tSum(H.C.a), tSum(H.C.b), tSum(H.S.t), tSum(H.S.a), tSum(H.S.b)]]};
+  const dPV = tDiff(PV, I3);
+  specs.pur = {title: "Purchases — Tally vs GSTR-3B inward supplies (exempt / nil / non-GST / reverse charge)",
+    head: ["Month","Tally Purchases","Tally Cumulative","Tally Taxable","Tally No-tax","Tally No-tax Cumulative","GSTR-3B Inward Supplies","GSTR-3B Cumulative","Tally Total − GSTR-3B","Tally No-tax − GSTR-3B","Status"],
+    rows: [...mrows((m, i) => [m.name, PV[i], cPV0[i], PT[i], PN[i], cPN[i], I3[i], cI3[i], varCell(dPV[i]), varCell(dPN[i]), cmpStatus(PN[i], [I3[i]])]),
+           ["FY Total", tSum(PV), at(cPV0), tSum(PT), tSum(PN), at(cPN), tSum(I3), at(cI3), varCell(tSum(dPV)), varCell(tSum(dPN)), ""]]};
+  const PE = tSeries(g3, "PUR_Exempt"), PG = tSeries(g3, "PUR_NonGST"), PR = tSeries(g3, "RCM_Value");
+  const sum3 = (i) => (PE[i] === null && PG[i] === null && PR[i] === null) ? null : round2((PE[i] || 0) + (PG[i] || 0) + (PR[i] || 0));
+  const pct = (a, b) => (a === null || b === null || !b) ? null : Math.round(a / b * 1000) / 10 + "%";
+  specs.purSplit = {title: "Purchases breakup — taxable vs exempt / nil / no-tax",
+    head: ["Month","Tally Taxable Purchases","Tally Exempt / Nil / No-tax","Tally Total","Exempt share","GSTR-3B Exempt / Nil / Composition (Tbl 5)","GSTR-3B Non-GST (Tbl 5)","GSTR-3B Reverse Charge (3.1d)","GSTR-3B Inward Total","Tally Exempt − GSTR-3B"],
+    rows: [...mrows((m, i) => [m.name, PT[i], PN[i], PV[i], pct(PN[i], PV[i]), PE[i], PG[i], PR[i], sum3(i), varCell(dPN[i])]),
+           ["FY Total", tSum(PT), tSum(PN), tSum(PV), pct(tSum(PN), tSum(PV)), tSum(PE), tSum(PG), tSum(PR), tSum(I3), varCell(tSum(dPN))]]};
   specs.itc = {title: "Purchases & ITC — Tally vs GSTR-3B",
-    head: ["Month","Tally Purchases","Tally ITC","GSTR-3B ITC Claimed (4A)","Tally − 3B Claimed","Status","GSTR-3B Net ITC (4C)","Cum. Tally ITC","Cum. 3B Claimed"],
+    head: ["Month","Tally Purchases (total)","Tally ITC","GSTR-3B ITC Claimed (4A)","Tally − 3B Claimed","Status","GSTR-3B Net ITC (4C)","Cum. Tally ITC","Cum. 3B Claimed"],
     rows: [...mrows((m, i) => [m.name, PV[i], ITC[i], C3[i], varCell(dI[i]), cmpStatus(ITC[i], [C3[i]]), N3[i], cITC[i], cC3[i]]),
            ["FY Total", tSum(PV), tSum(ITC), tSum(C3), varCell(tSum(dI)), "", tSum(N3), at(cITC), at(cC3)]]};
   specs.itcHeads = {title: "ITC by head — Tally vs GSTR-3B claimed",
@@ -1974,6 +2234,8 @@ function renderTally(){
   document.getElementById("tblTallyNil").innerHTML = tblHtml(specs.nil);
   document.getElementById("tblTallyTax").innerHTML = tblHtml(specs.tax);
   document.getElementById("tblTallyTaxHeads").innerHTML = tblHtml(specs.taxHeads);
+  document.getElementById("tblTallyPur").innerHTML = tblHtml(specs.pur);
+  document.getElementById("tblTallyPurSplit").innerHTML = tblHtml(specs.purSplit);
   document.getElementById("tblTallyItc").innerHTML = tblHtml(specs.itc);
   document.getElementById("tblTallyItcHeads").innerHTML = tblHtml(specs.itcHeads);
   lastTallyCalc = {specs, ent, fy};
@@ -1987,7 +2249,7 @@ function exportTallyExcel(){
   const entLabel = ent === "ALL" ? "All entities" : ent;
   const safe = (s) => String(s).replace(/[^A-Za-z0-9]+/g, "");
   const wb = XLSX.utils.book_new();
-  const names = {sales: "Sales Comparison", nil: "Taxable vs Nil-rated", tax: "Tax Comparison", taxHeads: "Tax by Head", itc: "Purchases & ITC", itcHeads: "ITC by Head"};
+  const names = {sales: "Sales Comparison", nil: "Taxable vs Nil-rated", tax: "Tax Comparison", taxHeads: "Tax by Head", pur: "Purchases vs 3B Inward", purSplit: "Taxable vs Exempt Purchases", itc: "Purchases & ITC", itcHeads: "ITC by Head"};
   for (const k of Object.keys(names)){
     const s = specs[k];
     const aoa = [["GST Tracker — " + s.title], [`Entity: ${entLabel}`, `FY: ${fy}`, `Generated: ${new Date().toLocaleString()}`], [], s.head,
@@ -2000,11 +2262,12 @@ function downloadTallyPDF(){
   if (!lastTallyCalc){ alert("No Tally data to export yet."); return; }
   const {ent, fy} = lastTallyCalc;
   const entLabel = ent === "ALL" ? "All entities" : ent;
-  const imgs = ["chartTallySales","chartTallyCum","chartTallyTax","chartTallyItc"].map(id => {
+  const moreOpen = !!(document.getElementById("tallyMore") || {}).open;
+  const imgs = ["chartTallySales","chartTallyCum","chartTallyTax","chartTallyItc"].filter(id => id !== "chartTallyTax" || moreOpen).map(id => {
     const c = document.getElementById(id); if (!c) return "";
     try{ return `<img src="${c.toDataURL("image/png", 1.0)}" class="printChart">`; } catch(e){ return ""; }
   }).join("");
-  const tables = ["tblTallySales","tblTallyNil","tblTallyTax","tblTallyTaxHeads","tblTallyItc","tblTallyItcHeads"]
+  const tables = ["tblTallySales","tblTallyNil","tblTallyTax","tblTallyTaxHeads","tblTallyPur","tblTallyPurSplit","tblTallyItc","tblTallyItcHeads"]
     .map(id => document.getElementById(id).innerHTML).join("<br><br>");
   document.getElementById("printArea").innerHTML =
     `<div class="printHead"><h1>GST Tracker — Tally Comparison</h1>
@@ -2025,6 +2288,7 @@ function downloadTallyPDF(){
   driveLoadSnapshot = async function(){ await _driveLoadOrig.apply(this, arguments); try{ await tallyDriveLoad(); } catch(e){} };
 }
 document.getElementById("tEntitySel").addEventListener("change", renderTally);
+document.getElementById("tallyMore").addEventListener("toggle", () => { if (document.getElementById("tallyMore").open) renderTally(); });
 document.getElementById("tFySel").addEventListener("change", renderTally);
 document.querySelectorAll("nav .tab").forEach(btn => btn.addEventListener("click", () => {
   document.body.classList.toggle("on-tally", btn.dataset.page === "tally");
